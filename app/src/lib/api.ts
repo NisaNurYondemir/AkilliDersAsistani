@@ -1,0 +1,150 @@
+import type { DocumentPickerAsset } from 'expo-document-picker';
+import { Platform } from 'react-native';
+
+import type { StoredSession } from './storage';
+import type {
+  Answer,
+  ConceptMapView,
+  Course,
+  CourseStats,
+  CourseDetail,
+  CourseProgress,
+  DocumentRow,
+  ExamType,
+  Flashcard,
+  OfflineCard,
+  OpenQuestion,
+  PageView,
+  Quiz,
+  QuizMode,
+  QuizQuestion,
+  QuizSummary,
+  ReminderInfo,
+  ReviewResult,
+  StudyPlan,
+  SummaryView,
+} from './types';
+
+export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+
+/** Sunucuya hiç ulaşılamadığında (internet yok, sunucu kapalı) atılır; çevrimdışı çalışma bunu yakalar. */
+export class NetworkError extends Error {}
+
+/** Cihazın saat dilimi, dakika cinsinden (Türkiye: 180). */
+export const TZ = -new Date().getTimezoneOffset();
+
+let token: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+export function setToken(t: string | null) {
+  token = t;
+}
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        ...(init.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new NetworkError(`Sunucuya ulaşılamadı (${API_URL}). Sunucu çalışıyor mu?`);
+  }
+  if (res.status === 401 && token) onUnauthorized?.();
+  if (!res.ok) {
+    let detail = `Sunucu hatası (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === 'string') detail = body.detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  register: (email: string, password: string) =>
+    request<StoredSession>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  login: (email: string, password: string) =>
+    request<StoredSession>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  courses: () => request<Course[]>('/courses'),
+  createCourse: (name: string, exam_type: ExamType) =>
+    request<Course>('/courses', { method: 'POST', body: JSON.stringify({ name, exam_type }) }),
+  course: (id: string) => request<CourseDetail>(`/courses/${id}`),
+  deleteCourse: (id: string) => request<{ deleted: boolean }>(`/courses/${id}`, { method: 'DELETE' }),
+  deleteDocument: (id: string) => request<{ deleted: boolean }>(`/documents/${id}`, { method: 'DELETE' }),
+  ask: (courseId: string, question: string) =>
+    request<Answer>(`/courses/${courseId}/ask`, { method: 'POST', body: JSON.stringify({ question }) }),
+  page: (docId: string, page: number, quote?: string) =>
+    request<PageView>(`/documents/${docId}/pages/${page}${quote ? `?quote=${encodeURIComponent(quote)}` : ''}`),
+  progress: (courseId: string) => request<CourseProgress>(`/courses/${courseId}/progress`),
+  generateCards: (courseId: string) =>
+    request<{ started: boolean; message?: string }>(`/courses/${courseId}/flashcards/generate`, { method: 'POST' }),
+  dueCards: (courseId: string, topicIds?: string[]) =>
+    request<Flashcard[]>(`/courses/${courseId}/flashcards/due${topicIds?.length ? `?topics=${topicIds.join(',')}` : ''}`),
+  reviewCard: (cardId: string, known: boolean, reviewedAt?: string) =>
+    request<ReviewResult>(`/flashcards/${cardId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ known, reviewed_at: reviewedAt ?? null }),
+    }),
+  offlineCards: (courseId: string) => request<OfflineCard[]>(`/courses/${courseId}/flashcards/offline`),
+  reminder: (at: Date) => request<ReminderInfo>(`/me/reminder?at=${encodeURIComponent(at.toISOString())}`),
+  setExamDate: (courseId: string, examDate: string | null) =>
+    request<{ exam_date: string | null }>(`/courses/${courseId}/exam-date`, {
+      method: 'PUT',
+      body: JSON.stringify({ exam_date: examDate }),
+    }),
+  plan: (courseId: string) => request<StudyPlan>(`/courses/${courseId}/plan?tz=${TZ}`),
+  stats: (courseId: string) => request<CourseStats>(`/courses/${courseId}/stats?tz=${TZ}`),
+  summary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`),
+  makeSummary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`, { method: 'POST' }),
+  conceptMap: (courseId: string) => request<ConceptMapView>(`/courses/${courseId}/concept-map`),
+  makeConceptMap: (courseId: string) => request<ConceptMapView>(`/courses/${courseId}/concept-map`, { method: 'POST' }),
+  openQuestions: (courseId: string) => request<OpenQuestion[]>(`/courses/${courseId}/open-questions`),
+  newOpenQuestion: (courseId: string, topicIds?: string[]) =>
+    request<OpenQuestion>(`/courses/${courseId}/open-questions`, {
+      method: 'POST',
+      body: JSON.stringify({ topic_ids: topicIds?.length ? topicIds : null }),
+    }),
+  openQuestion: (id: string) => request<OpenQuestion>(`/open-questions/${id}`),
+  answerOpenQuestion: (id: string, answer: string) =>
+    request<OpenQuestion>(`/open-questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
+  createQuiz: (courseId: string, body: { count: number; mode: QuizMode; topic_ids?: string[]; focus_weak?: boolean }) =>
+    request<Quiz>(`/courses/${courseId}/quizzes`, { method: 'POST', body: JSON.stringify(body) }),
+  quizzes: (courseId: string) => request<QuizSummary[]>(`/courses/${courseId}/quizzes`),
+  quiz: (quizId: string) => request<Quiz>(`/quizzes/${quizId}`),
+  answerQuestion: (quizId: string, questionId: string, chosen_index: number) =>
+    request<QuizQuestion>(`/quizzes/${quizId}/questions/${questionId}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ chosen_index }),
+    }),
+  flagQuestion: (quizId: string, questionId: string) =>
+    request<QuizQuestion>(`/quizzes/${quizId}/questions/${questionId}/flag`, { method: 'POST' }),
+  finishQuiz: (quizId: string) => request<Quiz>(`/quizzes/${quizId}/finish`, { method: 'POST' }),
+  upload: async (courseId: string, asset: DocumentPickerAsset) => {
+    const lower = asset.name.toLowerCase();
+    if (!lower.endsWith('.pdf') && !lower.endsWith('.pptx')) {
+      throw new Error('Yalnızca PDF ve PPTX dosyaları yüklenebilir.');
+    }
+    const form = new FormData();
+    if (Platform.OS === 'web' && asset.file) {
+      form.append('file', asset.file, asset.name);
+    } else {
+      // React Native'de dosya {uri, name, type} nesnesiyle eklenir.
+      form.append('file', { uri: asset.uri, name: asset.name, type: asset.mimeType ?? 'application/octet-stream' } as unknown as Blob);
+    }
+    return request<DocumentRow>(`/courses/${courseId}/documents`, { method: 'POST', body: form });
+  },
+};
+
+export const ACCEPTED_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+];

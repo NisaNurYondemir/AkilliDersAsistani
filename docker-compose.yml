@@ -1,0 +1,21 @@
+# Veritabanı: pgvector eklentili PostgreSQL 16.
+# Bilgisayardaki kurulu PostgreSQL ile çakışmasın diye 5433 portunu kullanır.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ders
+      POSTGRES_PASSWORD: ders
+      POSTGRES_DB: ders_asistani
+    ports:
+      - "5433:5432"
+    volumes:
+      - db-veri:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ders -d ders_asistani"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  db-veri:

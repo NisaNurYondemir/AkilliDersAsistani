@@ -73,12 +73,11 @@ def process_document(
         store.set_status(doc.id, "konular", page_count=len(pages))
 
         topics = topic_fn(pages, doc.file_name)
-        topic_ids = store.insert_topics(doc, [t.title for t in topics], store.next_topic_position(doc.course_id))
         by_page = page_topic_map(topics)
 
         chunks = chunk_pages(pages)
-        # E5/mpnet modelleri kısa metinlerde de iyi çalışır; toplu gönderim hızlıdır.
         vectors = embedder.embed([c.content for c in chunks])
+        topic_ids = store.insert_topics(doc, [t.title for t in topics], store.next_topic_position(doc.course_id))
         rows = []
         ocr_numbers = {p.number for p in pages if p.ocr}
         for chunk, vec in zip(chunks, vectors, strict=True):

@@ -4,7 +4,7 @@ import base64
 from dataclasses import dataclass
 
 from .extract import extract_pages
-from .ocr import ocr_textpage
+from .ocr import engine, ocr_textpage
 
 
 @dataclass
@@ -36,8 +36,8 @@ def render_page(
             if not 1 <= page <= doc.page_count:
                 raise IndexError("Sayfa bulunamadı.")
             p = doc[page - 1]
-            # Taranmış sayfada metin katmanı yok; alıntıyı bulmak için OCR katmanı çıkarılır.
-            tp = ocr_textpage(p) if ocr else None
+            # Taranmış sayfada metin katmanı yok; Tesseract açıksa alıntının yeri OCR katmanından bulunur.
+            tp = ocr_textpage(p) if ocr and engine() == "tesseract" else None
             text = p.get_text("text", textpage=tp) if tp else p.get_text("text")
             highlighted = False
             if quote:

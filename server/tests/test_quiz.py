@@ -29,6 +29,9 @@ def test_validate_drops_bad_questions():
         gq(stem="Aynı şık?", options=["a", "a", "b", "c"]),
         gq(stem="Doğru yok?", correct=4),
         gq(stem=" "),
+        gq(stem="Metne göre A* nedir?"),
+        gq(stem="A* algoritması ____ değerini kullanır."),
+        gq(stem="Boşluğa uygun kelimeyi bulun."),
     ]
     good = [gq(), gq()]  # ikincisi tekrar, atılır
     assert len(validate(GenQuiz(questions=bad + good), EX, 4, random.Random(1))) == 1
@@ -42,7 +45,7 @@ def test_validate_strips_letters_and_yks_has_five():
     assert quiz.option_count("yks") == 5 and quiz.option_count("universite") == 4
 
 
-def _fake_generate(excerpts, count, exam_type, rng=None):
+def _fake_generate(excerpts, count, exam_type, rng=None, **kw):
     n = quiz.option_count(exam_type)
     gen = GenQuiz(questions=[
         gq(excerpt=1 + i % len(excerpts), stem=f"Soru {i}?", options=[f"doğru {i}"] + [f"yanlış {i}-{k}" for k in range(n - 1)])
@@ -106,7 +109,7 @@ def test_sinav_mode_hides_answers_until_finish_and_yks_has_five(client, monkeypa
 def test_quiz_topic_filter_and_ownership(client, monkeypatch):
     seen = {}
 
-    def gen(excerpts, count, exam_type, rng=None):
+    def gen(excerpts, count, exam_type, rng=None, **kw):
         seen["topics"] = {e.topic_id for e in excerpts}
         return _fake_generate(excerpts, count, exam_type)
 
@@ -121,3 +124,13 @@ def test_quiz_topic_filter_and_ownership(client, monkeypatch):
     other = register(client, "baska@ornek.com")
     assert client.get(f"/quizzes/{z['id']}", headers=other).status_code == 404
     assert client.get("/quizzes/abc", headers=h).status_code == 404
+
+
+def test_prompt_carries_difficulty_and_previous_questions():
+    p = quiz.build_prompt(EX, 5, 4, "universite", "zor", ["A* nedir?"])
+    assert "Zor düzeyde" in p and "- A* nedir?" in p and "TAM OLARAK 4" in p
+
+
+def test_legitimate_wording_is_kept():
+    ok = [gq(stem="Metinden konuşmaya çeviride hangi model uygundur?"), gq(stem="Boşluk karakteri ASCII'de kaçtır?")]
+    assert len(validate(GenQuiz(questions=ok), EX, 4, random.Random(0))) == 2

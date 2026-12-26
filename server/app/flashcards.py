@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 LEARNED_STREAK = 3          # Üst üste 3 kez "Biliyorum" denen kart öğrenilmiş sayılır.
 INTERVAL_DAYS = {1: 1, 2: 3, 3: 7}  # Biliyorum serisine göre bir sonraki tekrar.
 AGAIN_MINUTES = 10          # "Tekrar göster" denen kart kısa süre sonra yine gelir.
-TOPICS_PER_CALL = 3         # Ücretsiz katmanın dakika sınırına takılmamak için konuları gruplar.
-EXCERPTS_PER_TOPIC = 6
+TOPICS_PER_CALL = 6         # Az istek harcamak için konuları gruplar.
+EXCERPTS_PER_TOPIC = 4
 BATCH_PAUSE = 4.0           # Saniye; çağrılar arasında bekleme.
 
 SYSTEM = (
@@ -28,7 +28,8 @@ SYSTEM = (
     "Verilen numaralı ders alıntılarından Türkçe kartlar yazarsın. Kurallar: ön yüz kısa bir soru "
     "ya da kavram adıdır; arka yüz 1-3 cümlelik, YALNIZCA alıntıdaki bilgiye dayanan cevaptır; "
     "her kart tek bir bilgiyi sorar; tanımlar, formüller, karşılaştırmalar ve sık yapılan hatalar "
-    "önceliklidir; aynı bilgiyi iki kez sorma; alıntıda olmayan bilgi ekleme."
+    "önceliklidir; aynı bilgiyi iki kez sorma; alıntıda olmayan bilgi ekleme; "
+    "alıntıdaki cümleyi boşluklu hale getirme, kavramın anlamını, nedenini ya da farkını sor."
 )
 
 
@@ -68,7 +69,7 @@ def build_prompt(groups: list[TopicGroup]) -> tuple[str, list[tuple[TopicGroup, 
         sections.append("\n\n".join(lines))
     prompt = (
         "\n\n".join(sections)
-        + "\n\nHer konu için o konunun alıntılarından 5 ile 8 arası kart yaz. "
+        + "\n\nHer konu için o konunun alıntılarından 4 ile 7 arası kart yaz. "
         "Her kartın excerpt alanına dayandığı alıntının numarasını yaz."
     )
     return prompt, numbered
@@ -154,6 +155,11 @@ def start_job(course_id: str) -> bool:
         return True
 
 
+def cancel_job(course_id: str) -> None:
+    with _lock:
+        _jobs.pop(course_id, None)
+
+
 def run_generation(
     database_url: str,
     course_id: str,
@@ -161,7 +167,7 @@ def run_generation(
     gen_fn: Callable[[list[TopicGroup]], list[NewCard]] | None = None,
     claimed: bool = False,
 ) -> None:
-    """Kartı olmayan konular için kart üretir. Yükleme sonrasında ve elle tetiklenince çalışır."""
+    """Kartı olmayan konular için kart üretir. Öğrenci isteyince çalışır."""
     if not claimed and not start_job(course_id):
         return
     gen_fn = gen_fn or generate_cards

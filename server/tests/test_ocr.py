@@ -53,9 +53,9 @@ def test_gemini_ocr_batches_pages(monkeypatch):
     monkeypatch.setattr(ocr, "parse", fake_parse)
     monkeypatch.setattr(ocr, "GEMINI_PAUSE", 0)
     progress = []
-    out = ocr.ocr_gemini(make_scanned_pdf(["a"] * 6, dpi=50), [1, 2, 3, 4, 5, 6], lambda d, t: progress.append(d))
-    assert calls == [4, 2] and progress == [4, 6]
-    assert out[5] == "metin 2-0" and len(out) == 6
+    out = ocr.ocr_gemini(make_scanned_pdf(["a"] * 10, dpi=50), list(range(1, 11)), lambda d, t: progress.append(d))
+    assert calls == [8, 2] and progress == [8, 10]
+    assert out[9] == "metin 2-0" and len(out) == 10
 
 
 def test_ingest_runs_ocr_and_marks_chunks():

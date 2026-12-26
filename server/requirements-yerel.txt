@@ -1,0 +1,4 @@
+# İsteğe bağlı: metin vektörlerini Gemini yerine bilgisayarda üretmek için (server/.env: EMBEDDINGS=yerel).
+# İlk kullanımda ~1 GB model indirir, Gemini kotası harcamaz.
+-r requirements.txt
+fastembed==0.9.1

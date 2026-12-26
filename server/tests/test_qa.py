@@ -6,34 +6,32 @@ from .fixtures import make_pdf
 from .test_api import register
 
 H = [
-    Hit("c1", "d1", "Hafta3.pdf", 4, "A* algoritması f = g + h değerini kullanır.", None, 0.2),
-    Hit("c2", "d1", "Hafta3.pdf", 5, "Sezgisel fonksiyon kabul edilebilir olmalıdır.", None, 0.3),
+    Hit("c1", "d1", "Hafta3.pdf", 4, "A* algoritması f = g + h değerini kullanır.", None),
+    Hit("c2", "d1", "Hafta3.pdf", 5, "Sezgisel fonksiyon kabul edilebilir olmalıdır.", None),
 ]
 
 
 def test_to_answer_maps_citations_to_pages():
-    llm = LLMAnswer(found=True, parts=[
-        AnswerPart(text="A* f = g + h kullanır.", citations=[Citation(excerpt=1, quote="f = g + h"), Citation(excerpt=9, quote="x")]),
-        AnswerPart(text="h kabul edilebilir olmalı.", citations=[Citation(excerpt=2, quote="kabul edilebilir")]),
+    llm = LLMAnswer(parts=[
+        AnswerPart(origin="kaynak", text="A* f = g + h kullanır.", citations=[Citation(excerpt=1, quote="f = g + h"), Citation(excerpt=9, quote="x")]),
+        AnswerPart(origin="kaynak", text="h kabul edilebilir olmalı.", citations=[Citation(excerpt=2, quote="kabul edilebilir")]),
     ])
     a = to_answer(llm, H)
-    assert a.found
     assert [(s.page, s.quote) for s in a.parts[0].sources] == [(4, "f = g + h")]  # geçersiz 9 atıldı
     assert a.parts[1].sources[0].page == 5
 
 
-def test_not_found_passes_through():
-    assert to_answer(LLMAnswer(found=False, parts=[]), H).found is False
+def test_part_without_valid_source_is_general_knowledge():
+    a = to_answer(LLMAnswer(parts=[
+        AnswerPart(origin="kaynak", text="Uydurma kaynak.", citations=[Citation(excerpt=9, quote="x")]),
+        AnswerPart(origin="genel", text="Genel bilgi.", citations=[Citation(excerpt=1, quote="x")]),
+    ]), H)
+    assert [(p.origin, p.sources) for p in a.parts] == [("genel", []), ("genel", [])]
 
 
-def test_answer_skips_llm_when_nothing_relevant(monkeypatch):
-    from app import qa
-
-    called = []
-    monkeypatch.setattr(qa, "parse", lambda *a, **k: called.append(1))
-    far = [Hit("c", "d", "a.pdf", 1, "alakasız", None, 0.95)]
-    assert qa.answer("Fotosentez nedir?", far).found is False
-    assert called == []
+def test_wrong_excerpt_number_is_corrected_by_quote():
+    part = AnswerPart(origin="kaynak", text="x", citations=[Citation(excerpt=1, quote="kabul  edilebilir olmalıdır")])
+    assert to_answer(LLMAnswer(parts=[part]), H).parts[0].sources[0].page == 5
 
 
 def _setup_course(client, monkeypatch):
@@ -62,13 +60,13 @@ def test_ask_returns_sourced_answer(client, monkeypatch):
 
     def fake_parse(prompt, schema, **kw):
         seen["prompt"] = prompt
-        return LLMAnswer(found=True, parts=[AnswerPart(text="A* f = g + h en küçük düğümü seçer.", citations=[Citation(excerpt=1, quote="f = g + h")])])
+        return LLMAnswer(parts=[AnswerPart(origin="kaynak", text="A* f = g + h en küçük düğümü seçer.", citations=[Citation(excerpt=1, quote="f = g + h")])])
 
     monkeypatch.setattr(qa, "parse", fake_parse)
     r = client.post(f"/courses/{course['id']}/ask", json={"question": "A* arama nasıl çalışır?"}, headers=h)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["found"] is True
+    assert body["parts"][0]["origin"] == "kaynak"
     src = body["parts"][0]["sources"][0]
     assert (src["file_name"], src["page"]) == ("Hafta3.pdf", 2)
     assert "[1] (Hafta3.pdf, sayfa 2)" in seen["prompt"]
@@ -76,6 +74,40 @@ def test_ask_returns_sourced_answer(client, monkeypatch):
     page = client.get(f"/documents/{src['document_id']}/pages/2", params={"quote": "f = g + h"}, headers=h).json()
     assert page["page_count"] == 2 and page["highlighted"] is True
     assert page["image"].startswith("data:image/png;base64,")
+
+
+def test_ask_outside_sources_and_follow_up(client, monkeypatch):
+    from app import qa
+
+    h, course = _setup_course(client, monkeypatch)
+    seen = {}
+
+    def fake_parse(prompt, schema, **kw):
+        seen["prompt"] = prompt
+        return LLMAnswer(parts=[AnswerPart(origin="genel", text="Fotosentez ışıkla besin üretimidir.")])
+
+    monkeypatch.setattr(qa, "parse", fake_parse)
+    body = {"question": "Peki fotosentez nedir?", "history": [{"question": "A* nedir?", "answer": "Bir arama algoritmasıdır."}]}
+    r = client.post(f"/courses/{course['id']}/ask", json=body, headers=h).json()
+    assert r["parts"][0]["origin"] == "genel" and r["parts"][0]["sources"] == []
+    assert "Öğrenci: A* nedir?" in seen["prompt"]
+
+
+def test_search_falls_back_to_words_without_vectors(client, monkeypatch):
+    from app import qa
+
+    h, course = _setup_course(client, monkeypatch)
+
+    class NoQuota:
+        def embed(self, texts):
+            return [None] * len(texts)
+
+    monkeypatch.setattr(main, "get_embedder", lambda: NoQuota())
+    client.post(f"/courses/{course['id']}/documents", files={"file": ("y.pdf", make_pdf(["Karar ağaçları entropi hesaplayarak veriyi dallara böler ve sınıflandırır."]), "application/pdf")}, headers=h)
+    seen = {}
+    monkeypatch.setattr(qa, "parse", lambda prompt, schema, **kw: seen.update(p=prompt) or LLMAnswer(parts=[]))
+    client.post(f"/courses/{course['id']}/ask", json={"question": "karar ağacı veriyi nasıl böler"}, headers=h)
+    assert "[1] (y.pdf, sayfa 1)" in seen["p"]
 
 
 def test_page_viewer_is_private_and_bounded(client, monkeypatch):

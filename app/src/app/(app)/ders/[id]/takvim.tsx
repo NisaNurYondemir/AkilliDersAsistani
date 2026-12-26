@@ -1,36 +1,34 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { Pressable, TextInput, View } from 'react-native';
 
-import { Button, Card, Chip, Screen, styles } from '../../../../components/ui';
+import { Icon } from '../../../../components/icon';
+import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
+import { Accordion, Button, Card, Chip, ErrorNote, Focus, IconButton, Loading, Stepper, T, styles } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
-import { addDays, formatTurkishDate, longDate, parseTurkishDate, toISODate } from '../../../../lib/dates';
-import { colors } from '../../../../lib/theme';
-import { type PlanDay, type StudyPlan, levelColor, levelLabel } from '../../../../lib/types';
+import { addDays, formatTurkishDate, longDate, parseISODate, parseTurkishDate, shortDay, toISODate } from '../../../../lib/dates';
+import { message, useBack } from '../../../../lib/nav';
+import { colors, kindTint, tints } from '../../../../lib/theme';
+import { type CourseDetail, type PlanDay, type PlanKind, type StudyPlan, kindLabel } from '../../../../lib/types';
 
-const QUICK = [
-  { label: '1 hafta sonra', days: 7 },
-  { label: '2 hafta sonra', days: 14 },
-  { label: '1 ay sonra', days: 30 },
-];
+const MAX_DAYS = 180;
+const KINDS: PlanKind[] = ['calisma', 'test', 'tekrar', 'bos'];
 
 export default function Takvim() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const router = useRouter();
+  const back = useBack(id);
+  const [course, setCourse] = useState<CourseDetail | null>(null);
   const [plan, setPlan] = useState<StudyPlan | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [setup, setSetup] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const p = await api.plan(id);
+      const [c, p] = await Promise.all([api.course(id), api.plan(id)]);
+      setCourse(c);
       setPlan(p);
-      setEditing(!p.exam_date);
-      setText(p.exam_date ? formatTurkishDate(p.exam_date) : '');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Plan yüklenemedi.');
+      setError(message(e, 'Plan yüklenemedi.'));
     }
   }, [id]);
 
@@ -40,160 +38,349 @@ export default function Takvim() {
     }, [load]),
   );
 
-  async function save(iso: string | null) {
+  // Değişiklik önce ekranda görünür, sonra kaydedilir; kaydedilemezse sunucudaki hâle dönülür.
+  async function save(days: PlanDay[]) {
+    if (!plan) return;
     setError(null);
-    if (iso && iso <= toISODate(new Date())) {
-      setError('Sınav tarihi bugünden sonra olmalı.');
-      return;
+    setPlan({ ...plan, days });
+    try {
+      await api.savePlanDays(id, days);
+    } catch (e) {
+      setError(message(e, 'Değişiklik kaydedilemedi.'));
+      load();
     }
-    setSaving(true);
+  }
+
+  async function saveExam(iso: string | null) {
+    setError(null);
     try {
       await api.setExamDate(id, iso);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Kaydedilemedi.');
-    } finally {
-      setSaving(false);
+      setError(message(e, 'Sınav tarihi kaydedilemedi.'));
     }
   }
 
-  function saveTyped() {
-    const iso = parseTurkishDate(text);
-    if (!iso) {
-      setError('Tarihi GG.AA.YYYY biçiminde yazın, ör. 15.01.2027');
-      return;
-    }
-    save(iso);
-  }
-
-  const today = plan?.days.find((d) => d.is_today);
-
+  const planning = !!plan && (setup || !plan.settings);
   return (
-    <Screen>
-      <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace({ pathname: '/ders/[id]', params: { id } }))}>
-        <Text style={{ color: colors.primary, fontSize: 15 }}>‹ Ders</Text>
-      </Pressable>
-      <Text style={styles.h1}>Çalışma takvimi</Text>
-      {error && <Text style={styles.error}>{error}</Text>}
-      {!plan && !error && <ActivityIndicator color={colors.primary} />}
-
-      {plan && (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-          <Card>
-            {plan.exam_date && !editing ? (
-              <View style={styles.row}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.h2}>Sınava {plan.days_left} gün</Text>
-                  <Text style={styles.muted}>Sınav: {longDate(plan.exam_date)}</Text>
-                </View>
-                <Pressable onPress={() => setEditing(true)}>
-                  <Text style={{ color: colors.primary, fontSize: 14 }}>Değiştir</Text>
-                </Pressable>
-              </View>
+    <Focus title="Çalışma planı" onClose={planning && plan?.settings ? () => setSetup(false) : back} maxWidth={760}>
+      <ErrorNote text={error} />
+      {!plan || !course ? (
+        !error && <Loading />
+      ) : (
+        <>
+          <ExamDate plan={plan} onSave={saveExam} />
+          {planning ? (
+            course.topics.length ? (
+              <Setup
+                key={plan.exam_date ?? 'yok'}
+                course={course}
+                plan={plan}
+                onCreated={(p) => {
+                  setPlan(p);
+                  setSetup(false);
+                }}
+              />
             ) : (
-              <>
-                <Text style={styles.h2}>Sınav ne zaman?</Text>
-                <Text style={styles.muted}>
-                  Sınav tarihine göre her gün hangi konulara ve kaç karta çalışacağını planlarım. Zayıf konular daha sık gelir.
-                </Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  {QUICK.map((q) => (
-                    <Chip key={q.days} label={q.label} active={false} onPress={() => save(toISODate(addDays(new Date(), q.days)))} />
-                  ))}
-                </View>
-                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                  <TextInput
-                    style={[styles.input, { flex: 1 }]}
-                    placeholder="GG.AA.YYYY"
-                    value={text}
-                    onChangeText={setText}
-                    keyboardType="numbers-and-punctuation"
-                    onSubmitEditing={saveTyped}
-                  />
-                  <Button title="Kaydet" onPress={saveTyped} busy={saving} />
-                </View>
-                {plan.exam_date && (
-                  <View style={{ flexDirection: 'row', gap: 16 }}>
-                    <Pressable onPress={() => setEditing(false)}>
-                      <Text style={{ color: colors.muted, fontSize: 14 }}>Vazgeç</Text>
-                    </Pressable>
-                    <Pressable onPress={() => save(null)}>
-                      <Text style={{ color: colors.danger, fontSize: 14 }}>Sınav tarihini kaldır</Text>
-                    </Pressable>
-                  </View>
-                )}
-              </>
-            )}
-          </Card>
-
-          {plan.exam_date && plan.days.length === 0 && (
-            <Card>
-              <Text style={styles.body}>Plan için önce derse dosya yükleyin; konular çıkınca günlük plan hazırlanır.</Text>
-            </Card>
-          )}
-
-          {today && (
-            <Card style={{ borderColor: colors.primary, borderWidth: 2 }}>
-              <Text style={styles.muted}>Bugün</Text>
-              <DayBody day={today} />
-              <View style={{ gap: 8 }}>
-                {today.topics.length > 0 && (
-                  <Button
-                    title="Bugünün konularından test çöz"
-                    onPress={() =>
-                      router.push({ pathname: '/ders/[id]/test', params: { id, topics: today.topics.map((t) => t.id).join(',') } })
-                    }
-                  />
-                )}
-                {today.cards_due > 0 && (
-                  <Button
-                    title={`${today.cards_due} kartı tekrar et`}
-                    kind="secondary"
-                    onPress={() => router.push({ pathname: '/ders/[id]/kartlar', params: { id } })}
-                  />
-                )}
-                {today.topics.length > 0 && (
-                  <Button
-                    title="Açık uçlu soru çöz"
-                    kind="secondary"
-                    onPress={() =>
-                      router.push({ pathname: '/ders/[id]/acik', params: { id, topics: today.topics.map((t) => t.id).join(',') } })
-                    }
-                  />
-                )}
-              </View>
-            </Card>
-          )}
-
-          {plan.days
-            .filter((d) => !d.is_today)
-            .map((d) => (
-              <Card key={d.date}>
-                <Text style={styles.muted}>{longDate(d.date)}</Text>
-                <DayBody day={d} />
+              <Card tint="mavi">
+                <T>Plan için önce derse kaynak yükle; konular çıkınca plan kurulur.</T>
               </Card>
-            ))}
-        </ScrollView>
+            )
+          ) : (
+            <PlanView course={course} plan={plan} onChange={save} onRestart={() => setSetup(true)} />
+          )}
+        </>
       )}
-    </Screen>
+    </Focus>
   );
 }
 
-function DayBody({ day }: { day: PlanDay }) {
+const daysUntil = (from: string, to: string) => Math.round((parseISODate(to).getTime() - parseISODate(from).getTime()) / 86_400_000);
+
+function ExamDate({ plan, onSave }: { plan: StudyPlan; onSave: (iso: string | null) => Promise<void> }) {
+  const [text, setText] = useState(plan.exam_date ? formatTurkishDate(plan.exam_date) : '');
+  const [error, setError] = useState<string | null>(null);
+  const left = plan.exam_date ? daysUntil(plan.today, plan.exam_date) : null;
+
+  function save() {
+    const iso = parseTurkishDate(text);
+    if (!iso) return setError('Tarihi GG.AA.YYYY biçiminde yaz, ör. 15.01.2027');
+    if (iso <= plan.today) return setError('Sınav tarihi bugünden sonra olmalı.');
+    setError(null);
+    onSave(iso);
+  }
+
   return (
-    <View style={{ gap: 6 }}>
-      {day.review_day && <Text style={[styles.body, { fontWeight: '600' }]}>Genel tekrar günü: zayıf ve orta konuların üzerinden geç.</Text>}
-      {day.topics.map((t) => (
-        <View key={t.id} style={styles.row}>
-          <Text style={[styles.body, { flex: 1 }]}>• {t.title}</Text>
-          {t.level ? (
-            <Text style={{ color: levelColor[t.level], fontSize: 13, fontWeight: '600' }}>{levelLabel[t.level]}</Text>
-          ) : (
-            <Text style={{ color: colors.muted, fontSize: 13 }}>Henüz çözülmedi</Text>
-          )}
-        </View>
-      ))}
-      <Text style={styles.muted}>{day.cards_due > 0 ? `${day.cards_due} flashcard tekrarı` : 'Bu gün için bekleyen kart yok'}</Text>
+    <Accordion
+      key={plan.exam_date ?? 'yok'}
+      title={left === null ? 'Sınav tarihin belli mi?' : left > 0 ? `Sınava ${left} gün` : left === 0 ? 'Sınav bugün' : 'Sınav geçti'}
+      subtitle={plan.exam_date ? longDate(plan.exam_date) : 'İsteğe bağlı'}
+    >
+      <View style={styles.row}>
+        <TextInput
+          accessibilityLabel="Sınav tarihi"
+          style={[styles.input, { flex: 1, minWidth: 0 }]}
+          placeholder="GG.AA.YYYY"
+          placeholderTextColor={colors.muted}
+          value={text}
+          onChangeText={setText}
+          onSubmitEditing={save}
+        />
+        <Button title="Kaydet" kind="soft" onPress={save} />
+      </View>
+      {plan.exam_date && <Button title="Tarihi kaldır" kind="plain" small onPress={() => onSave(null)} style={{ alignSelf: 'flex-start' }} />}
+      <ErrorNote text={error} />
+    </Accordion>
+  );
+}
+
+// --- Plan kurma ---------------------------------------------------------------
+
+function Setup({ course, plan, onCreated }: { course: CourseDetail; plan: StudyPlan; onCreated: (p: StudyPlan) => void }) {
+  const left = plan.exam_date ? daysUntil(plan.today, plan.exam_date) : 0;
+  const old = plan.settings;
+  const [total, setTotal] = useState(left > 0 ? Math.min(left, MAX_DAYS) : old ? old.study_days + old.review_days : 14);
+  const [review, setReview] = useState(Math.min(old?.review_days ?? Math.round(total * 0.28), total - 1));
+  const [topicDays, setTopicDays] = useState(Math.min(old?.topic_days ?? Math.ceil((total - review) * 0.6), total - review));
+  const [selected, setSelected] = useState(course.topics.map((t) => t.id));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const groups = useMemo(() => groupBySource(course), [course]);
+  const study = total - review;
+
+  // Bir sayı değişince diğerleri geçerli aralıkta kalsın.
+  function change(nextTotal: number, nextReview: number, nextTopic: number) {
+    const t = Math.max(1, Math.min(MAX_DAYS, nextTotal));
+    const r = Math.max(0, Math.min(t - 1, nextReview));
+    setTotal(t);
+    setReview(r);
+    setTopicDays(Math.max(1, Math.min(t - r, nextTopic)));
+  }
+
+  async function create() {
+    setBusy(true);
+    setError(null);
+    try {
+      onCreated(await api.createPlan(course.id, { study_days: study, review_days: review, topic_days: topicDays, topic_ids: selected }));
+    } catch (e) {
+      setError(message(e, 'Plan kurulamadı.'));
+      setBusy(false);
+    }
+  }
+
+  const perDay = Math.ceil(selected.length / topicDays);
+  return (
+    <>
+      <Card style={{ gap: 18 }}>
+        <Question text="Toplam kaç günün var?">
+          <Stepper label="Toplam gün" value={total} min={1} max={MAX_DAYS} unit="gün" onChange={(n) => change(n, review, topicDays)} />
+          <View style={styles.wrap}>
+            {[7, 14, 21, 30].map((n) => (
+              <Chip key={n} label={n === 30 ? '1 ay' : `${n / 7} hafta`} active={total === n} onPress={() => change(n, Math.round(n * 0.28), Math.ceil(n * 0.43))} />
+            ))}
+          </View>
+        </Question>
+        <Question text="Son kaç günü yalnız tekrara ayıralım?" hint={`Kalan ${study} gün konu çalışma ve test.`}>
+          <Stepper label="Tekrar günü" value={review} min={0} max={total - 1} unit="gün" onChange={(n) => change(total, n, topicDays)} />
+        </Question>
+        <Question
+          text="Konular kaç günde bitsin?"
+          hint={`Günde en çok ${perDay} konu. ${study - topicDays ? `Sonraki ${study - topicDays} gün test.` : 'Ayrı test günü kalmıyor.'}`}
+        >
+          <Stepper label="Konu günü" value={topicDays} min={1} max={study} unit="gün" onChange={(n) => change(total, review, n)} />
+        </Question>
+        <Strip topic={topicDays} test={study - topicDays} review={review} />
+      </Card>
+      <Accordion title="Plana girecek konular" subtitle={`${selected.length}/${course.topics.length} konu seçili`}>
+        <TopicPicker groups={groups} selected={selected} onChange={setSelected} />
+      </Accordion>
+      {plan.settings && (
+        <T s={13} c={colors.muted}>
+          Yeni plan, elle yaptığın değişikliklerle birlikte eskisinin yerine geçer.
+        </T>
+      )}
+      <ErrorNote text={error} />
+      <Button title="Planı kur" icon="calendar" onPress={create} busy={busy} disabled={!selected.length} />
+    </>
+  );
+}
+
+function Question({ text, hint, children }: { text: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <T s={16} w="b">
+        {text}
+      </T>
+      <View style={[styles.wrap, { alignItems: 'center', gap: 14 }]}>{children}</View>
+      {hint && (
+        <T s={13} c={colors.muted}>
+          {hint}
+        </T>
+      )}
     </View>
+  );
+}
+
+function Strip({ topic, test, review }: { topic: number; test: number; review: number }) {
+  const parts = [
+    { kind: 'calisma' as const, n: topic },
+    { kind: 'test' as const, n: test },
+    { kind: 'tekrar' as const, n: review },
+  ].filter((p) => p.n > 0);
+  return (
+    <View style={{ flexDirection: 'row', gap: 4 }}>
+      {parts.map((p) => {
+        const t = tints[kindTint[p.kind]!];
+        return (
+          <View key={p.kind} style={{ flexGrow: p.n, flexShrink: 1, flexBasis: 64, minWidth: 0, backgroundColor: t.bg, borderRadius: 12, padding: 8, alignItems: 'center' }}>
+            <T s={13} w="b" c={t.ink}>
+              {p.n} gün
+            </T>
+            <T s={12} c={t.ink} numberOfLines={1}>
+              {p.kind === 'calisma' ? 'Konular' : kindLabel[p.kind]}
+            </T>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+// --- Kurulu plan ----------------------------------------------------------------
+
+function PlanView({ course, plan, onChange, onRestart }: { course: CourseDetail; plan: StudyPlan; onChange: (days: PlanDay[]) => void; onRestart: () => void }) {
+  const router = useRouter();
+  const { days, today } = plan;
+  const [picked, setPicked] = useState(() => (days.find((d) => d.date === today) ?? days[0]).date);
+  const [moving, setMoving] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const groups = useMemo(() => groupBySource(course), [course]);
+  const title = (t: string) => course.topics.find((x) => x.id === t)?.title ?? '';
+
+  const day = days.find((d) => d.date === picked) ?? days[0];
+  const update = (patch: Partial<PlanDay>) => onChange(days.map((d) => (d.date === day.date ? { ...d, ...patch } : d)));
+  const done = days.filter((d) => d.done).length;
+  const planned = new Set(days.flatMap((d) => d.topic_ids));
+  const missing = course.topics.filter((t) => !planned.has(t.id)).length;
+
+  function pick(date: string) {
+    setAdding(false);
+    if (moving && date !== day.date) {
+      const topic = moving;
+      onChange(
+        days.map((d) => {
+          if (d.date === day.date) return { ...d, topic_ids: d.topic_ids.filter((x) => x !== topic) };
+          if (d.date === date) return { ...d, kind: d.kind === 'bos' ? 'calisma' : d.kind, topic_ids: [...d.topic_ids.filter((x) => x !== topic), topic] };
+          return d;
+        }),
+      );
+    }
+    setMoving(null);
+    setPicked(date);
+  }
+
+  /** Seçili günü boş bırakır; o gün ve sonrası birer gün kayar. */
+  function postpone() {
+    const i = days.findIndex((d) => d.date === day.date);
+    const later = days.slice(i).map((d) => ({ ...d, date: toISODate(addDays(parseISODate(d.date), 1)) }));
+    onChange([...days.slice(0, i), { date: day.date, kind: 'bos', topic_ids: [], done: false }, ...later]);
+  }
+
+  const ids = day.topic_ids.join(',');
+  return (
+    <>
+      <View style={styles.row}>
+        <T s={14} c={colors.muted} style={{ flex: 1 }}>
+          {days.length} günün {done} tanesi tamam{missing ? ` · ${missing} konu planda yok` : ''}
+        </T>
+        <Button title="Yeniden kur" icon="refresh" kind="plain" small onPress={onRestart} />
+      </View>
+
+      {moving && (
+        <Card tint="yesil" style={[styles.row, { padding: 10 }]}>
+          <T s={14} c={tints.yesil.ink} style={{ flex: 1 }}>
+            “{title(moving)}” hangi güne gitsin? Takvimden seç.
+          </T>
+          <Button title="Vazgeç" kind="plain" tint="yesil" small onPress={() => setMoving(null)} />
+        </Card>
+      )}
+
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -3 }}>
+        {days.map((d) => {
+          const tint = kindTint[d.kind];
+          const t = tint ? tints[tint] : { bg: colors.card, line: colors.border, ink: colors.muted };
+          const on = d.date === day.date;
+          return (
+            <View key={d.date} style={{ width: `${100 / 7}%`, padding: 3 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${longDate(d.date)}: ${kindLabel[d.kind]}, ${d.topic_ids.length} konu${d.done ? ', tamam' : ''}`}
+                accessibilityState={{ selected: on }}
+                onPress={() => pick(d.date)}
+                style={{ alignItems: 'center', paddingVertical: 7, borderRadius: 14, backgroundColor: t.bg, borderWidth: 2, borderColor: on ? t.ink : t.bg, minHeight: 66, opacity: d.done && !on ? 0.65 : 1 }}
+              >
+                <T s={11} c={t.ink}>
+                  {d.date === today ? 'Bugün' : shortDay(d.date)}
+                </T>
+                <T s={17} w="b" c={t.ink} style={{ lineHeight: 22 }}>
+                  {parseISODate(d.date).getDate()}
+                </T>
+                {d.done ? (
+                  <Icon name="check" size={14} color={t.ink} width={3} />
+                ) : (
+                  <T s={11} c={t.ink} numberOfLines={1}>
+                    {d.topic_ids.length ? `${d.topic_ids.length} konu` : ' '}
+                  </T>
+                )}
+              </Pressable>
+            </View>
+          );
+        })}
+      </View>
+      <View style={[styles.wrap, { gap: 14 }]}>
+        {(['calisma', 'test', 'tekrar'] as const).map((k) => (
+          <View key={k} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: tints[kindTint[k]!].fill }} />
+            <T s={12} c={colors.muted}>
+              {kindLabel[k]}
+            </T>
+          </View>
+        ))}
+      </View>
+
+      <Card style={{ gap: 14 }}>
+        <View style={styles.row}>
+          <T s={17} w="b" style={{ flex: 1 }}>
+            {longDate(day.date)}
+          </T>
+          <Chip label={day.done ? 'Tamam' : 'Tamamla'} active={day.done} tint="yesil" onPress={() => update({ done: !day.done })} />
+        </View>
+        <View style={styles.wrap}>
+          {KINDS.map((k) => (
+            <Chip key={k} label={kindLabel[k]} active={day.kind === k} tint={kindTint[k] ?? 'mor'} onPress={() => update({ kind: k, topic_ids: k === 'bos' ? [] : day.topic_ids })} />
+          ))}
+        </View>
+        {day.topic_ids.map((t) => (
+          <View key={t} style={styles.row}>
+            <T style={{ flex: 1 }}>{title(t)}</T>
+            <IconButton icon="move" label={`${title(t)}: başka güne taşı`} onPress={() => setMoving(t)} />
+            <IconButton icon="close" label={`${title(t)}: bu günden çıkar`} onPress={() => update({ topic_ids: day.topic_ids.filter((x) => x !== t) })} />
+          </View>
+        ))}
+        {day.topic_ids.length > 0 && (
+          <View style={styles.wrap}>
+            <Button title="Test çöz" icon="quiz" small tint="pembe" onPress={() => router.push({ pathname: '/ders/[id]/test', params: { id: course.id, topics: ids } })} />
+            <Button title="Kartlar" icon="cards" small tint="mavi" onPress={() => router.push({ pathname: '/ders/[id]/kartlar', params: { id: course.id, topics: ids } })} />
+            <Button title="Açık uçlu" icon="pen" small tint="yesil" onPress={() => router.push({ pathname: '/ders/[id]/acik', params: { id: course.id, topics: ids } })} />
+          </View>
+        )}
+        <View style={styles.wrap}>
+          {day.kind !== 'bos' && <Button title={adding ? 'Seçimi bitir' : 'Konu ekle'} icon={adding ? 'check' : 'plus'} kind="soft" small onPress={() => setAdding(!adding)} />}
+          {days.length < MAX_DAYS && <Button title="Bu günü boşalt, kalanı kaydır" kind="plain" small onPress={postpone} />}
+        </View>
+        {adding && <TopicPicker groups={groups} selected={day.topic_ids} onChange={(topic_ids) => update({ topic_ids })} />}
+      </Card>
+      {day.date > (plan.exam_date ?? '9999') && <ErrorNote text="Bu gün sınav tarihinden sonraya denk geliyor." />}
+    </>
   );
 }

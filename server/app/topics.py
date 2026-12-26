@@ -8,7 +8,7 @@ from .llm import parse
 SYSTEM = (
     "Sen bir ders materyalini inceleyip sınav hazırlığı için konu başlıklarına ayıran bir "
     "eğitim asistanısın. Başlıkları Türkçe, kısa (en fazla 6 kelime) ve öğrencinin tanıyacağı "
-    "terimlerle yaz. Her sayfayı en uygun tek konuya bağla; içeriği olmayan sayfaları atla."
+    "terimlerle yaz. 'Giriş', 'Özet', 'Kaynakça' gibi içerik söylemeyen başlıklar kullanma. Her sayfayı en uygun tek konuya bağla; içeriği olmayan sayfaları atla."
 )
 
 
@@ -38,10 +38,10 @@ def extract_topics(pages: list[Page], file_name: str) -> list[Topic]:
     per_page = 800 if len(pages) <= 100 else 400
     prompt = (
         f"Aşağıda '{file_name}' dosyasının sayfalarından kesitler var. "
-        "Materyali 5 ile 15 arası konuya ayır ve her konunun hangi sayfalarda işlendiğini ver.\n\n"
+        "Materyali uzunluğuna göre 3 ile 12 arası konuya ayır ve her konunun hangi sayfalarda işlendiğini ver.\n\n"
         + _overview(pages, per_page=per_page, budget=150_000)
     )
-    result = parse(prompt, TopicList, system=SYSTEM, effort="medium")
+    result = parse(prompt, TopicList, system=SYSTEM, effort="low")
     valid = {p.number for p in pages}
     topics = []
     for t in result.topics:

@@ -37,11 +37,12 @@ def _fake_cards(groups):
 
 def _with_cards(client, monkeypatch):
     monkeypatch.setattr(flashcards, "generate_cards", _fake_cards)
-    h, course = _setup_course(client, monkeypatch)  # yükleme sonrası kartlar arka planda üretilir
+    h, course = _setup_course(client, monkeypatch)
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     return h, course
 
 
-def test_cards_generated_after_upload_with_source(client, monkeypatch):
+def test_cards_generated_on_demand_with_source(client, monkeypatch):
     h, course = _with_cards(client, monkeypatch)
     prog = client.get(f"/courses/{course['id']}/progress", headers=h).json()
     assert prog["cards"]["total"] == 2 and prog["cards"]["due"] == 2 and prog["cards"]["running"] is False
@@ -107,7 +108,7 @@ def test_wrong_answer_marks_topic_weak_and_brings_cards_back(client, monkeypatch
     # Zayıf konulardan test
     seen = {}
 
-    def gen(excerpts, count, exam_type, rng=None):
+    def gen(excerpts, count, exam_type, rng=None, **kw):
         seen["n"] = len(excerpts)
         return _fake_generate(excerpts, count, exam_type)
 

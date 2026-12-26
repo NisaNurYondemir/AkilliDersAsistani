@@ -1,90 +1,50 @@
-"""Sınav tarihine göre günlük çalışma planı ve çalışma serisi hesapları (dil modeli kullanmaz)."""
+"""Çalışma planı ve çalışma serisi hesapları (dil modeli kullanmaz).
 
-from dataclasses import dataclass, field
+Plan, öğrencinin verdiği üç sayıdan kurulur: kaç gün çalışma ve test, kaç gün tekrar, konular kaç günde bitsin.
+Kurulan plan saklanır ve öğrenci günleri elle değiştirebilir.
+"""
+
 from datetime import date, timedelta
 
-# Zayıf konular plana daha sık girer.
-WEIGHTS = {"zayif": 3, "orta": 2, None: 2, "iyi": 1}
+KINDS = ("calisma", "test", "tekrar", "bos")
 LEVEL_ORDER = {"zayif": 0, None: 1, "orta": 2, "iyi": 3}
+MAX_DAYS = 180
 
 
-@dataclass
-class PlanDay:
-    date: date
-    topics: list[dict] = field(default_factory=list)
-    cards_due: int = 0
-    review_day: bool = False  # sınavdan önceki son gün: genel tekrar
+def make_plan(start: date, study_days: int, review_days: int, topic_days: int, topics: list[dict]) -> list[dict]:
+    """topics: ders sırasıyla {"id", "level"}.
 
-    def as_dict(self, today: date) -> dict:
-        return {
-            "date": self.date.isoformat(),
-            "is_today": self.date == today,
-            "topics": self.topics,
-            "cards_due": self.cards_due,
-            "review_day": self.review_day,
-        }
-
-
-def make_plan(
-    today: date,
-    exam_date: date,
-    topics: list[dict],
-    cards_due_by_date: dict[date, int] | None = None,
-    per_day: int | None = None,
-) -> list[PlanDay]:
-    """Bugünden sınavdan önceki güne kadar her gün için konu ve kart planı.
-
-    topics: {"id", "title", "level"} sözlükleri. Konular ağırlıklı sırayla dağıtılır (zayıf 3, orta ve
-    hiç çözülmemiş 2, iyi 1); aynı gün aynı konu iki kez gelmez, art arda günlerde aynı konu
-    mümkün olduğunca tekrarlanmaz. Sınav 3 gün veya daha uzaktaysa son gün genel tekrardır.
+    - İlk topic_days gün: konular sırayla ve eşit dağıtılır. Konu sayısı günden azsa bir konu birkaç güne yayılır.
+    - Kalan çalışma günleri: önce zayıf konulardan test.
+    - Tekrar günleri: bütün konular, zayıflar başta olacak şekilde günlere bölünür.
     """
-    n_days = (exam_date - today).days
-    if n_days <= 0 or not topics:
-        return []
-    days = [PlanDay(today + timedelta(days=i)) for i in range(n_days)]
-    study_days = days[:-1] if n_days >= 3 else days
-    if n_days >= 3:
-        days[-1].review_day = True
-        weakest = sorted(topics, key=lambda t: LEVEL_ORDER.get(t.get("level"), 1))
-        days[-1].topics = [_brief(t) for t in weakest if t.get("level") in ("zayif", "orta")][:4] or [_brief(t) for t in weakest[:3]]
+    if study_days < 1 or review_days < 0 or study_days + review_days > MAX_DAYS:
+        raise ValueError(f"Plan en az 1, en çok {MAX_DAYS} gün olabilir.")
+    if not 1 <= topic_days <= study_days:
+        raise ValueError("Konuların biteceği gün sayısı, çalışma günlerinden fazla olamaz.")
+    if not topics:
+        raise ValueError("Plan için önce derse kaynak yükleyin; konular çıkınca plan kurulur.")
+    ids = [t["id"] for t in topics]
+    weakest = [t["id"] for t in sorted(topics, key=lambda t: LEVEL_ORDER.get(t.get("level"), 1))]
 
-    if per_day is None:
-        # Zayıf konular tekrar gelebilsin diye konu sayısının 1,5 katı kadar yer aç; günde 1-3 konu.
-        slots = -(-len(topics) * 3 // 2)
-        per_day = max(1, min(3, -(-slots // len(study_days))))
-    per_day = min(per_day, len(topics))
-
-    # Ağırlıklı düzgün sıralama (smooth weighted round robin).
-    current = {t["id"]: 0 for t in topics}
-    weight = {t["id"]: WEIGHTS.get(t.get("level"), 2) for t in topics}
-    total = sum(weight.values())
-    by_id = {t["id"]: t for t in topics}
-    yesterday: set[str] = set()
-    for day in study_days:
-        chosen: list[str] = []
-        for _ in range(per_day):
-            for tid in current:
-                current[tid] += weight[tid]
-            candidates = [tid for tid in current if tid not in chosen]
-            fresh = [tid for tid in candidates if tid not in yesterday]
-            pick = max(fresh or candidates, key=lambda tid: current[tid])
-            current[pick] -= total
-            chosen.append(pick)
-        day.topics = [_brief(by_id[tid]) for tid in chosen]
-        yesterday = set(chosen)
-
-    # Kartlar: bugün vadesi geçmiş olanların hepsi, sonraki günlerde o gün vadesi gelenler.
-    due = cards_due_by_date or {}
-    for day in days:
-        if day.date == today:
-            day.cards_due = sum(n for d, n in due.items() if d <= today)
-        else:
-            day.cards_due = due.get(day.date, 0)
-    return days
+    groups = _spread(ids, topic_days)
+    days = [("calisma", g) for g in groups]
+    per_test = min(4, len(weakest))
+    for i in range(study_days - topic_days):
+        days.append(("test", [weakest[(i * per_test + k) % len(weakest)] for k in range(per_test)]))
+    if review_days:
+        days += [("tekrar", g) for g in _spread(weakest, review_days)]
+    return [
+        {"date": (start + timedelta(days=i)).isoformat(), "kind": kind, "topic_ids": g, "done": False}
+        for i, (kind, g) in enumerate(days)
+    ]
 
 
-def _brief(t: dict) -> dict:
-    return {"id": t["id"], "title": t["title"], "level": t.get("level")}
+def _spread(ids: list[str], n: int) -> list[list[str]]:
+    """Listeyi sırasını bozmadan n güne böler; eleman azsa aynı eleman art arda günlere yayılır."""
+    if len(ids) >= n:
+        return [ids[i * len(ids) // n : (i + 1) * len(ids) // n] for i in range(n)]
+    return [[ids[i * len(ids) // n]] for i in range(n)]
 
 
 def streak(active_days: set[date], today: date) -> int:

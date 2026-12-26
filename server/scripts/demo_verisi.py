@@ -16,6 +16,7 @@ Soru sor ve yeni test üretme özellikleri sunum sırasında Gemini ile canlı �
 
 import shutil
 import sys
+from datetime import date
 from pathlib import Path
 
 import pymupdf
@@ -27,6 +28,7 @@ from app.embeddings import get_embedder
 from app.flashcards import bring_forward
 from app.ingest import DocumentRow, process_document
 from app.pg_store import PgStore
+from app.plan import make_plan
 from app.security import hash_password
 from app.topics import Topic
 
@@ -134,6 +136,13 @@ def main() -> None:
                     (course_id, user_id, topic_id, chunk_id, front, back, 3 if learned else 0, 7 if learned else 0),
                 )
 
+        topics = conn.execute("select id::text as id, null as level from topics where course_id = %s order by position", (course_id,)).fetchall()
+        settings_ = {"study_days": 10, "review_days": 4, "topic_days": 7}
+        conn.execute(
+            "insert into study_plans (course_id, user_id, settings, days) values (%s, %s, %s, %s)",
+            (course_id, user_id, Jsonb(settings_), Jsonb(make_plan(date.today(), 10, 4, 7, topics))),
+        )
+
         quiz_id = conn.execute(
             "insert into quizzes (course_id, user_id, mode, created_at, finished_at) "
             "values (%s, %s, 'sinav', now() - interval '1 day', now() - interval '1 day' + interval '12 minutes') returning id",
@@ -162,7 +171,7 @@ def main() -> None:
     print()
     print("Demo hazır.")
     print(f"  Giriş: {EMAIL} / {PASSWORD}")
-    print("  Ders: Yapay Zeka (Demo) - 2 dosya (biri taranmış), 7 konu, flashcard'lar, 1 bitmiş sınav, 5 günlük çalışma serisi, sınav 14 gün sonra")
+    print("  Ders: Yapay Zeka (Demo) - 2 dosya (biri taranmış), 7 konu, flashcard'lar, 1 bitmiş sınav, 5 günlük çalışma serisi, sınav 14 gün sonra, 10+4 günlük plan")
     print("  Zayıf konu: A* ve sezgisel fonksiyonlar")
 
 

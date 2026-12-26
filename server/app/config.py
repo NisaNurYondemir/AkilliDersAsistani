@@ -13,14 +13,20 @@ class Settings(BaseSettings):
     jwt_secret: str = "gelistirme-icin-degistirin-uretimde-uzun-rastgele-metin"
     token_days: int = 30
     upload_dir: Path = Path("uploads")
-    llm_provider: str = "gemini"  # gemini (ücretsiz) veya claude
+    max_upload_mb: int = 50
+
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    anthropic_api_key: str = ""
-    claude_model: str = "claude-opus-5-5"
+    # Ücretsiz katmanda her modelin kotası ayrıdır; biri dolunca sıradaki denenir.
+    gemini_models: str = "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+    daily_ai_limit: int = 0  # kişi başı günlük yapay zeka isteği; 0 = sınırsız
+
+    embeddings: str = "gemini"  # gemini veya yerel (requirements-yerel.txt gerekir)
     ocr_engine: str = "auto"  # auto, tesseract, gemini veya kapali
     tessdata_dir: str = ""  # boşsa server/tessdata kullanılır
+
     cors_origins: list[str] = ["http://localhost:8081", "http://localhost:19006"]
+    # Web uygulamasının derlenmiş hâli (app/dist); klasör varsa sunucu onu da yayınlar.
+    web_dir: Path = Path(__file__).resolve().parents[2] / "app" / "dist"
 
 
 @lru_cache

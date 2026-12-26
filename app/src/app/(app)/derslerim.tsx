@@ -1,19 +1,20 @@
-import { Link, useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, TextInput, View } from 'react-native';
 
-import { Button, Card, Chip, Screen, styles } from '../../components/ui';
+import { Icon } from '../../components/icon';
+import { Accordion, Button, Card, Chip, ConfirmLink, ErrorNote, Loading, Page, T, styles } from '../../components/ui';
+import { api } from '../../lib/api';
 import { formatTurkishDate } from '../../lib/dates';
 import { type ReminderSettings, loadReminderSettings, remindersSupported, saveReminderSettings, scheduleNextReminder } from '../../lib/reminders';
 import { useSession } from '../../lib/session';
-import { api } from '../../lib/api';
-import { colors } from '../../lib/theme';
+import { colors, tintAt, tints } from '../../lib/theme';
 import type { Course, ExamType } from '../../lib/types';
 
 export default function Derslerim() {
-  const { session, signOut } = useSession();
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { session, isGuest, signOut } = useSession();
+  const router = useRouter();
+  const [courses, setCourses] = useState<Course[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -26,8 +27,6 @@ export default function Derslerim() {
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Dersler yüklenemedi.');
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -39,111 +38,115 @@ export default function Derslerim() {
   );
 
   async function addCourse() {
-    if (!session || !name.trim()) return;
+    if (!name.trim()) return;
     setSaving(true);
     try {
-      await api.createCourse(name.trim(), examType);
+      const c = await api.createCourse(name.trim(), examType);
+      setAdding(false);
+      setName('');
+      router.push({ pathname: '/ders/[id]', params: { id: c.id } });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ders eklenemedi.');
-      return;
     } finally {
       setSaving(false);
     }
-    setName('');
-    setAdding(false);
-    load();
   }
 
+  const showForm = adding || courses?.length === 0;
+
   return (
-    <Screen>
-      <View style={styles.row}>
-        <Text style={styles.h1}>Derslerim</Text>
-        <Pressable onPress={signOut}>
-          <Text style={{ color: colors.primary, fontSize: 15 }}>Çıkış</Text>
-        </Pressable>
-      </View>
+    <Page
+      maxWidth={960}
+      header={
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}>
+            <T s={26} w="b">
+              Derslerim
+            </T>
+            <T s={13} c={colors.muted} numberOfLines={1}>
+              {isGuest ? 'Misafir hesabı' : session?.user.email}
+            </T>
+          </View>
+          {isGuest ? (
+            <ConfirmLink label="Çıkış" question="Misafir hesabına geri dönemezsin." confirm="Yine de çık" onConfirm={signOut} />
+          ) : (
+            <Button title="Çıkış" kind="plain" small onPress={signOut} />
+          )}
+        </View>
+      }
+    >
+      <ErrorNote text={error} />
+      {!courses && !error && <Loading />}
 
-      {error && <Text style={styles.error}>{error}</Text>}
-
-      {adding ? (
-        <Card>
-          <Text style={styles.h2}>Yeni ders</Text>
+      {showForm && (
+        <Card tint="mor" style={{ gap: 12 }}>
+          <T s={18} w="b">
+            {courses?.length === 0 ? 'Hangi derse çalışıyorsun?' : 'Yeni ders'}
+          </T>
           <TextInput
             style={styles.input}
-            placeholder="Ders adı (ör. Yapay Zeka, YKS Biyoloji)"
+            placeholder="Ders adı (ör. Yapay Zeka, Biyoloji)"
+            placeholderTextColor={colors.muted}
             value={name}
             onChangeText={setName}
+            onSubmitEditing={addCourse}
             autoFocus
           />
-          <Text style={styles.muted}>Sınav türü</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {(['universite', 'yks'] as ExamType[]).map((t) => (
-              <Pressable
-                key={t}
-                onPress={() => setExamType(t)}
-                style={{
-                  flex: 1,
-                  padding: 10,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: examType === t ? colors.primary : colors.border,
-                  backgroundColor: examType === t ? '#EAF0FE' : colors.card,
-                  alignItems: 'center',
-                }}
-              >
-                <Text style={styles.body}>{t === 'universite' ? 'Üniversite (4 şık)' : 'YKS (5 şık)'}</Text>
-              </Pressable>
-            ))}
+          <View style={styles.wrap}>
+            <Chip label="Üniversite (4 şık)" active={examType === 'universite'} onPress={() => setExamType('universite')} />
+            <Chip label="YKS (5 şık)" active={examType === 'yks'} onPress={() => setExamType('yks')} />
           </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <View style={{ flex: 1 }}>
-              <Button title="Vazgeç" kind="secondary" onPress={() => setAdding(false)} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Button title="Ekle" onPress={addCourse} disabled={!name.trim()} busy={saving} />
-            </View>
+          <View style={styles.wrap}>
+            <Button title="Dersi oluştur" onPress={addCourse} disabled={!name.trim()} busy={saving} />
+            {adding && <Button title="Vazgeç" kind="plain" onPress={() => setAdding(false)} />}
           </View>
         </Card>
-      ) : (
-        <Button title="+ Yeni ders" onPress={() => setAdding(true)} />
       )}
 
-      <FlatList
-        data={courses}
-        keyExtractor={(c) => c.id}
-        contentContainerStyle={{ gap: 8 }}
-        ListEmptyComponent={
-          loading ? undefined : (
-            <Text style={[styles.muted, { textAlign: 'center', marginTop: 24 }]}>
-              Henüz ders yok. Bir ders ekleyip PDF veya slayt yükleyerek başla.
-            </Text>
-          )
-        }
-        ListFooterComponent={courses.length ? <ReminderCard /> : undefined}
-        renderItem={({ item }) => {
-          const count = item.document_count ?? 0;
+      <View style={[styles.wrap, { gap: 14 }]}>
+        {courses?.map((c, i) => {
+          const t = tints[tintAt(i)];
           return (
-            <Link href={{ pathname: '/ders/[id]', params: { id: item.id } }} asChild>
-              <Pressable>
-                <Card>
-                  <Text style={styles.h2}>{item.name}</Text>
-                  <Text style={styles.muted}>
-                    {item.exam_type === 'yks' ? 'YKS' : 'Üniversite'} · {count} dosya
-                    {item.exam_date ? ` · Sınav ${formatTurkishDate(item.exam_date)}` : ''}
-                  </Text>
-                </Card>
-              </Pressable>
-            </Link>
+            <Pressable
+              key={c.id}
+              accessibilityRole="link"
+              onPress={() => router.push({ pathname: '/ders/[id]', params: { id: c.id } })}
+              style={({ pressed }) => [
+                styles.card,
+                { backgroundColor: t.bg, borderColor: t.line, flexGrow: 1, flexBasis: 260, maxWidth: 470, minHeight: 124, justifyContent: 'space-between', opacity: pressed ? 0.8 : 1 },
+              ]}
+            >
+              <T s={18} w="b" c={t.ink} numberOfLines={2}>
+                {c.name}
+              </T>
+              <T s={13} c={colors.muted}>
+                {c.exam_type === 'yks' ? 'YKS' : 'Üniversite'} · {c.document_count ?? 0} kaynak
+                {c.exam_date ? ` · Sınav ${formatTurkishDate(c.exam_date)}` : ''}
+              </T>
+            </Pressable>
           );
-        }}
-      />
-    </Screen>
+        })}
+        {!!courses?.length && !adding && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setAdding(true)}
+            style={[styles.card, { borderStyle: 'dashed', borderColor: tints.mor.fill, flexGrow: 1, flexBasis: 260, maxWidth: 470, minHeight: 124, alignItems: 'center', justifyContent: 'center' }]}
+          >
+            <Icon name="plus" />
+            <T w="m" c={colors.primary}>
+              Yeni ders
+            </T>
+          </Pressable>
+        )}
+      </View>
+      {!!courses?.length && remindersSupported && <Reminder />}
+    </Page>
   );
 }
 
 const HOURS = [9, 13, 19, 21];
 
-function ReminderCard() {
+function Reminder() {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
@@ -168,28 +171,21 @@ function ReminderCard() {
 
   if (!settings) return null;
   return (
-    <Card style={{ marginTop: 8 }}>
-      <View style={styles.row}>
-        <Text style={styles.h2}>Tekrar hatırlatması</Text>
-        {remindersSupported && (
-          <Chip label={settings.enabled ? 'Açık' : 'Kapalı'} active={settings.enabled} onPress={() => update({ ...settings, enabled: !settings.enabled })} />
-        )}
+    <Accordion title="Tekrar hatırlatması" subtitle={settings.enabled ? `Her gün ${settings.hour}:00` : 'Kapalı'}>
+      <T s={14} c={colors.muted}>
+        Tekrar zamanı gelen flashcard'lar için seçtiğin saatte telefonuna bildirim gelir.
+      </T>
+      <View style={styles.wrap}>
+        <Chip label="Kapalı" active={!settings.enabled} onPress={() => update({ ...settings, enabled: false })} />
+        {HOURS.map((h) => (
+          <Chip key={h} label={`${h}:00`} active={settings.enabled && settings.hour === h} onPress={() => update({ enabled: true, hour: h })} />
+        ))}
       </View>
-      {remindersSupported ? (
-        <>
-          <Text style={styles.muted}>Tekrar zamanı gelen flashcard'lar için her gün seçtiğin saatte telefonuna bildirim gelir.</Text>
-          {settings.enabled && (
-            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-              {HOURS.map((h) => (
-                <Chip key={h} label={`${h}:00`} active={settings.hour === h} onPress={() => update({ ...settings, hour: h })} />
-              ))}
-            </View>
-          )}
-          {note && <Text style={styles.muted}>{note}</Text>}
-        </>
-      ) : (
-        <Text style={styles.muted}>Hatırlatmalar telefon uygulamasında çalışır (Android ve iOS).</Text>
+      {note && (
+        <T s={14} c={colors.muted}>
+          {note}
+        </T>
       )}
-    </Card>
+    </Accordion>
   );
 }

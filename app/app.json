@@ -20,7 +20,9 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "output": "single"
+      "output": "single",
+      "lang": "tr",
+      "name": "Akıllı Ders Asistanı"
     },
     "plugins": [
       "expo-router",

@@ -1,54 +1,53 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 
-import { Button, Card, Screen, styles } from '../../../../components/ui';
+import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
+import { Accordion, Button, Card, Chip, ErrorNote, Focus, Loading, T, styles } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
+import { message, useBack } from '../../../../lib/nav';
 import { colors } from '../../../../lib/theme';
-import type { CourseDetail, QuizMode, QuizSummary, TopicProgress } from '../../../../lib/types';
+import type { CourseDetail, Difficulty, QuizMode, QuizSummary, TopicProgress } from '../../../../lib/types';
 
 const COUNTS = [5, 10, 20];
-
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={{
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: active ? colors.primary : colors.border,
-        backgroundColor: active ? colors.primary : colors.card,
-      }}
-    >
-      <Text style={{ color: active ? '#fff' : colors.text, fontSize: 14 }}>{label}</Text>
-    </Pressable>
-  );
-}
+const LEVELS: { id: Difficulty; label: string }[] = [
+  { id: 'kolay', label: 'Kolay' },
+  { id: 'orta', label: 'Orta' },
+  { id: 'zor', label: 'Zor' },
+];
 
 export default function TestBaslat() {
   const { id, topics: preset, weak } = useLocalSearchParams<{ id: string; topics?: string; weak?: string }>();
   const router = useRouter();
+  const back = useBack(id);
   const [course, setCourse] = useState<CourseDetail | null>(null);
   const [history, setHistory] = useState<QuizSummary[]>([]);
   const [mode, setMode] = useState<QuizMode>('calisma');
   const [count, setCount] = useState(10);
-  const [selected, setSelected] = useState<string[]>(preset ? preset.split(',') : []);
+  const [difficulty, setDifficulty] = useState<Difficulty>('orta');
+  const [selected, setSelected] = useState<string[]>([]);
   const [weakTopics, setWeakTopics] = useState<TopicProgress[]>([]);
   const [focusWeak, setFocusWeak] = useState(weak === '1');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.course(id).then(setCourse).catch((e) => setError(e.message));
+    api
+      .course(id)
+      .then((c) => {
+        setCourse(c);
+        const all = c.topics.map((t) => t.id);
+        const wanted = preset?.split(',').filter((t) => all.includes(t));
+        setSelected(wanted?.length ? wanted : all);
+      })
+      .catch((e) => setError(e.message));
     api.quizzes(id).then(setHistory).catch(() => {});
     api.progress(id).then((p) => setWeakTopics(p.weak)).catch(() => {});
-  }, [id]);
+  }, [id, preset]);
 
-  function toggle(topicId: string) {
-    setSelected((s) => (s.includes(topicId) ? s.filter((x) => x !== topicId) : [...s, topicId]));
-  }
+  const groups = useMemo(() => (course ? groupBySource(course) : []), [course]);
+  const all = course?.topics.length ?? 0;
+  const sources = groups.filter((g) => g.topics.some((t) => selected.includes(t.id))).length;
 
   async function start() {
     setBusy(true);
@@ -57,110 +56,94 @@ export default function TestBaslat() {
       const quiz = await api.createQuiz(id, {
         count,
         mode,
-        topic_ids: selected.length ? selected : undefined,
+        difficulty,
+        topic_ids: selected.length === all ? undefined : selected,
         focus_weak: focusWeak && weakTopics.length > 0,
       });
       router.replace({ pathname: '/test/[quizId]', params: { quizId: quiz.id } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Test oluşturulamadı.');
+      setError(message(e, 'Test oluşturulamadı.'));
       setBusy(false);
     }
   }
 
-  const options = course?.exam_type === 'yks' ? 5 : 4;
-
   return (
-    <Screen>
-      <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace({ pathname: '/ders/[id]', params: { id } }))}>
-        <Text style={{ color: colors.primary, fontSize: 15 }}>‹ {course?.name ?? 'Ders'}</Text>
-      </Pressable>
-      <Text style={styles.h1}>Test çöz</Text>
-      <Text style={styles.muted}>Sorular yüklediğin materyalden üretilir, {options} şıklıdır.</Text>
-
-      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-        <Card>
-          <Text style={styles.h2}>Mod</Text>
-          <Pressable onPress={() => setMode('calisma')} style={modeBox(mode === 'calisma')}>
-            <Text style={styles.body}>Çalışma modu</Text>
-            <Text style={styles.muted}>Her sorudan sonra doğru cevabı ve açıklamasını hemen gör.</Text>
-          </Pressable>
-          <Pressable onPress={() => setMode('sinav')} style={modeBox(mode === 'sinav')}>
-            <Text style={styles.body}>Sınav modu</Text>
-            <Text style={styles.muted}>Tüm soruları çöz, sonuçları ve açıklamaları en sonda gör.</Text>
-          </Pressable>
-        </Card>
-
-        <Card>
-          <Text style={styles.h2}>Soru sayısı</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {COUNTS.map((c) => (
-              <Chip key={c} label={`${c} soru`} active={count === c} onPress={() => setCount(c)} />
-            ))}
-          </View>
-        </Card>
-
-        <Card>
-          <Text style={styles.h2}>Konular</Text>
-          <Text style={styles.muted}>Seçmezsen sorular tüm konulara dağıtılır.</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {course?.topics.map((t) => (
-              <Chip key={t.id} label={t.title} active={selected.includes(t.id)} onPress={() => toggle(t.id)} />
-            ))}
-          </View>
-        </Card>
-
-        {weakTopics.length > 0 && (
-          <Card>
-            <Text style={styles.h2}>Zayıf konular</Text>
-            <Text style={styles.muted}>
-              Başarın %60'ın altında: {weakTopics.map((t) => `${t.title} (%${t.accuracy})`).join(', ')}
-            </Text>
-            <View style={{ flexDirection: 'row' }}>
-              <Chip
-                label={focusWeak ? '✓ Soruların yarısı zayıf konulardan' : 'Soruların yarısı zayıf konulardan gelsin'}
-                active={focusWeak}
-                onPress={() => setFocusWeak(!focusWeak)}
-              />
-            </View>
+    <Focus
+      title="Yeni test"
+      onClose={back}
+      footer={
+        !busy && (
+          <>
+            <ErrorNote text={error} />
+            <Button title={selected.length ? `${count} soruluk testi başlat` : 'En az bir konu seç'} onPress={start} disabled={!selected.length} />
+          </>
+        )
+      }
+    >
+      {busy ? (
+        <Loading text={`${count} soru hazırlanıyor. Kavramlar seçiliyor, sorular ve çeldiriciler yazılıyor; bu bir dakikaya kadar sürebilir.`} />
+      ) : !course ? (
+        !error && <Loading />
+      ) : (
+        <>
+          <Card style={{ gap: 16 }}>
+            <Row label="Mod">
+              <Chip label="Çalışma" active={mode === 'calisma'} onPress={() => setMode('calisma')} tint="yesil" />
+              <Chip label="Sınav" active={mode === 'sinav'} onPress={() => setMode('sinav')} tint="yesil" />
+            </Row>
+            <T s={13} c={colors.muted} style={{ marginTop: -8 }}>
+              {mode === 'calisma' ? 'Her sorudan sonra cevabı ve açıklamayı görürsün.' : 'Sonuçları ve açıklamaları test bitince görürsün.'}
+            </T>
+            <Row label="Soru sayısı">
+              {COUNTS.map((c) => (
+                <Chip key={c} label={String(c)} active={count === c} onPress={() => setCount(c)} tint="mavi" />
+              ))}
+            </Row>
+            <Row label="Zorluk">
+              {LEVELS.map((l) => (
+                <Chip key={l.id} label={l.label} active={difficulty === l.id} onPress={() => setDifficulty(l.id)} tint="pembe" />
+              ))}
+            </Row>
+            {weakTopics.length > 0 && (
+              <Row label="Zayıf konular">
+                <Chip label="Soruların yarısı" active={focusWeak} onPress={() => setFocusWeak(true)} />
+                <Chip label="Fark etmez" active={!focusWeak} onPress={() => setFocusWeak(false)} />
+              </Row>
+            )}
           </Card>
-        )}
 
-        {error && <Text style={styles.error}>{error}</Text>}
-        <Button title="Testi başlat" onPress={start} busy={busy} disabled={!course} />
-        {busy && <Text style={[styles.muted, { textAlign: 'center' }]}>Sorular hazırlanıyor, bu 10-40 saniye sürebilir…</Text>}
+          <Accordion title="Kaynaklar ve konular" subtitle={`${sources} kaynaktan ${selected.length}/${all} konu seçili`} initial={!!preset}>
+            <TopicPicker groups={groups} selected={selected} onChange={setSelected} />
+          </Accordion>
 
-        {history.length > 0 && (
-          <Card>
-            <Text style={styles.h2}>Önceki testler</Text>
-            {history.map((h) => (
-              <Pressable
-                key={h.id}
-                onPress={() => router.push({ pathname: '/test/[quizId]', params: { quizId: h.id } })}
-                style={{ paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border }}
-              >
-                <View style={styles.row}>
-                  <Text style={styles.body}>
+          {history.length > 0 && (
+            <Accordion title="Önceki testler" subtitle={`${history.length} test`}>
+              {history.map((h) => (
+                <Pressable key={h.id} accessibilityRole="link" onPress={() => router.push({ pathname: '/test/[quizId]', params: { quizId: h.id } })} style={styles.row}>
+                  <T s={14} style={{ flex: 1 }}>
                     {new Date(h.created_at).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}
-                    {' · '}
-                    {h.mode === 'sinav' ? 'Sınav' : 'Çalışma'}
-                  </Text>
-                  <Text style={styles.muted}>{h.finished_at ? `${h.correct}/${h.total} doğru` : 'Devam et ›'}</Text>
-                </View>
-              </Pressable>
-            ))}
-          </Card>
-        )}
-      </ScrollView>
-    </Screen>
+                    {h.mode === 'sinav' ? ' · Sınav' : ' · Çalışma'}
+                  </T>
+                  <T s={14} w="m" c={colors.primary}>
+                    {h.finished_at ? `${h.correct}/${h.total}` : 'Devam et'}
+                  </T>
+                </Pressable>
+              ))}
+            </Accordion>
+          )}
+        </>
+      )}
+    </Focus>
   );
 }
 
-function modeBox(active: boolean) {
-  return {
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: active ? 2 : 1,
-    borderColor: active ? colors.primary : colors.border,
-    gap: 2,
-  } as const;
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+      <T w="m" style={{ width: 112 }}>
+        {label}
+      </T>
+      <View style={styles.wrap}>{children}</View>
+    </View>
+  );
 }

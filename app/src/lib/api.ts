@@ -9,12 +9,15 @@ import type {
   CourseStats,
   CourseDetail,
   CourseProgress,
+  Difficulty,
   DocumentRow,
   ExamType,
   Flashcard,
   OfflineCard,
   OpenQuestion,
   PageView,
+  PlanDay,
+  PlanSettings,
   Quiz,
   QuizMode,
   QuizQuestion,
@@ -25,7 +28,8 @@ import type {
   SummaryView,
 } from './types';
 
-export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+// Yayındaki web sürümünü sunucunun kendisi verir, bu yüzden API aynı adrestedir. Geliştirirken yerel sunucu kullanılır.
+export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? (Platform.OS === 'web' && !__DEV__ ? '' : 'http://localhost:8000');
 
 /** Sunucuya hiç ulaşılamadığında (internet yok, sunucu kapalı) atılır; çevrimdışı çalışma bunu yakalar. */
 export class NetworkError extends Error {}
@@ -55,7 +59,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       },
     });
   } catch {
-    throw new NetworkError(`Sunucuya ulaşılamadı (${API_URL}). Sunucu çalışıyor mu?`);
+    throw new NetworkError(API_URL ? `Sunucuya ulaşılamadı (${API_URL}). Sunucu çalışıyor mu?` : 'Sunucuya ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.');
   }
   if (res.status === 401 && token) onUnauthorized?.();
   if (!res.ok) {
@@ -74,14 +78,16 @@ export const api = {
     request<StoredSession>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
   login: (email: string, password: string) =>
     request<StoredSession>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  guest: () => request<StoredSession>('/auth/guest', { method: 'POST' }),
   courses: () => request<Course[]>('/courses'),
   createCourse: (name: string, exam_type: ExamType) =>
     request<Course>('/courses', { method: 'POST', body: JSON.stringify({ name, exam_type }) }),
   course: (id: string) => request<CourseDetail>(`/courses/${id}`),
   deleteCourse: (id: string) => request<{ deleted: boolean }>(`/courses/${id}`, { method: 'DELETE' }),
   deleteDocument: (id: string) => request<{ deleted: boolean }>(`/documents/${id}`, { method: 'DELETE' }),
-  ask: (courseId: string, question: string) =>
-    request<Answer>(`/courses/${courseId}/ask`, { method: 'POST', body: JSON.stringify({ question }) }),
+  retryDocument: (id: string) => request<{ started: boolean }>(`/documents/${id}/retry`, { method: 'POST' }),
+  ask: (courseId: string, question: string, history: { question: string; answer: string }[] = []) =>
+    request<Answer>(`/courses/${courseId}/ask`, { method: 'POST', body: JSON.stringify({ question, history }) }),
   page: (docId: string, page: number, quote?: string) =>
     request<PageView>(`/documents/${docId}/pages/${page}${quote ? `?quote=${encodeURIComponent(quote)}` : ''}`),
   progress: (courseId: string) => request<CourseProgress>(`/courses/${courseId}/progress`),
@@ -102,6 +108,11 @@ export const api = {
       body: JSON.stringify({ exam_date: examDate }),
     }),
   plan: (courseId: string) => request<StudyPlan>(`/courses/${courseId}/plan?tz=${TZ}`),
+  createPlan: (courseId: string, body: PlanSettings & { topic_ids?: string[] }) =>
+    request<StudyPlan>(`/courses/${courseId}/plan?tz=${TZ}`, { method: 'POST', body: JSON.stringify(body) }),
+  savePlanDays: (courseId: string, days: PlanDay[]) =>
+    request<StudyPlan>(`/courses/${courseId}/plan/days?tz=${TZ}`, { method: 'PUT', body: JSON.stringify({ days }) }),
+  deletePlan: (courseId: string) => request<{ deleted: boolean }>(`/courses/${courseId}/plan`, { method: 'DELETE' }),
   stats: (courseId: string) => request<CourseStats>(`/courses/${courseId}/stats?tz=${TZ}`),
   summary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`),
   makeSummary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`, { method: 'POST' }),
@@ -116,7 +127,7 @@ export const api = {
   openQuestion: (id: string) => request<OpenQuestion>(`/open-questions/${id}`),
   answerOpenQuestion: (id: string, answer: string) =>
     request<OpenQuestion>(`/open-questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
-  createQuiz: (courseId: string, body: { count: number; mode: QuizMode; topic_ids?: string[]; focus_weak?: boolean }) =>
+  createQuiz: (courseId: string, body: { count: number; mode: QuizMode; topic_ids?: string[]; focus_weak?: boolean; difficulty?: Difficulty }) =>
     request<Quiz>(`/courses/${courseId}/quizzes`, { method: 'POST', body: JSON.stringify(body) }),
   quizzes: (courseId: string) => request<QuizSummary[]>(`/courses/${courseId}/quizzes`),
   quiz: (quizId: string) => request<Quiz>(`/quizzes/${quizId}`),

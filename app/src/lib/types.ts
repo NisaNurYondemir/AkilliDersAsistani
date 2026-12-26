@@ -21,7 +21,7 @@ export type DocumentRow = {
   created_at: string;
 };
 
-export type Topic = { id: string; title: string; position: number };
+export type Topic = { id: string; title: string; position: number; document_id: string | null };
 
 export const statusLabel: Record<DocStatus, string> = {
   yukleniyor: 'Yükleniyor',
@@ -34,8 +34,9 @@ export const statusLabel: Record<DocStatus, string> = {
 export type CourseDetail = Course & { documents: DocumentRow[]; topics: Topic[] };
 
 export type Source = { document_id: string; file_name: string; page: number; quote: string };
-export type AnswerPart = { text: string; sources: Source[] };
-export type Answer = { found: boolean; parts: AnswerPart[] };
+/** origin: 'kaynak' = yüklenen dosyadan, 'genel' = yapay zekanın genel bilgisi */
+export type AnswerPart = { origin: 'kaynak' | 'genel'; text: string; sources: Source[] };
+export type Answer = { parts: AnswerPart[] };
 
 export type PageView = {
   document_id: string;
@@ -50,6 +51,7 @@ export type PageView = {
 };
 
 export type QuizMode = 'sinav' | 'calisma';
+export type Difficulty = 'kolay' | 'orta' | 'zor';
 
 export type QuizSource = { document_id: string; file_name: string; page: number };
 
@@ -87,7 +89,6 @@ export type QuizSummary = { id: string; mode: QuizMode; created_at: string; fini
 export type Level = 'zayif' | 'orta' | 'iyi';
 
 export const levelLabel: Record<Level, string> = { zayif: 'Zayıf', orta: 'Orta', iyi: 'İyi' };
-export const levelColor: Record<Level, string> = { zayif: '#C2362B', orta: '#B7791F', iyi: '#1E7D3A' };
 
 export type TopicProgress = {
   id: string;
@@ -121,9 +122,11 @@ export type ReviewResult = { id: string; known_streak: number; due_at: string; l
 
 // --- 2. sürüm ---
 
-export type PlanTopic = { id: string; title: string; level: Level | null };
-export type PlanDay = { date: string; is_today: boolean; topics: PlanTopic[]; cards_due: number; review_day: boolean };
-export type StudyPlan = { exam_date: string | null; today: string; days_left?: number; days: PlanDay[] };
+export type PlanKind = 'calisma' | 'test' | 'tekrar' | 'bos';
+export type PlanDay = { date: string; kind: PlanKind; topic_ids: string[]; done: boolean };
+export type PlanSettings = { study_days: number; review_days: number; topic_days: number };
+export type StudyPlan = { today: string; exam_date: string | null; settings: PlanSettings | null; days: PlanDay[] };
+export const kindLabel: Record<PlanKind, string> = { calisma: 'Konu çalışma', test: 'Test', tekrar: 'Tekrar', bos: 'Boş gün' };
 
 export type DayActivity = { date: string; questions: number; correct: number; open_answers: number; cards: number };
 export type WeekSummary = {
@@ -146,6 +149,9 @@ export type CourseStats = {
 };
 
 export type DocSummary = {
+  // İlk sürümde çıkarılan özetlerde bu iki alan yoktur.
+  course?: string;
+  sections?: { title: string; page: number; text: string; extra: string }[];
   summary: string;
   key_points: { text: string; page: number }[];
   concepts: { name: string; definition: string; page: number }[];

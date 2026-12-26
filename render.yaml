@@ -1,0 +1,21 @@
+# Render (render.com) ücretsiz yayını. Adımlar: README, "İnternette yayınlama".
+services:
+  - type: web
+    name: akilli-ders-asistani
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL # Neon bağlantı adresi; Render panelinde girilir
+        sync: false
+      - key: GEMINI_API_KEY # Render panelinde girilir, repoya yazılmaz
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OCR_ENGINE # 512 MB bellekte Tesseract yerine Gemini
+        value: gemini
+      - key: MAX_UPLOAD_MB
+        value: "20"
+      - key: DAILY_AI_LIMIT
+        value: "25"

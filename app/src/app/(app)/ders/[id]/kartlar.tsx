@@ -1,19 +1,19 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
-import { Button, Card, Screen, styles } from '../../../../components/ui';
+import { Button, Card, ErrorNote, Focus, Loading, T, Tag, styles } from '../../../../components/ui';
 import { NetworkError, api } from '../../../../lib/api';
 import { applyLocal, cachedCards, dueNow, pendingReviews, refreshCards, reviewOffline } from '../../../../lib/offline';
 import { scheduleNextReminder } from '../../../../lib/reminders';
-import { colors } from '../../../../lib/theme';
+import { useBack } from '../../../../lib/nav';
+import { colors, tints } from '../../../../lib/theme';
 import type { CourseProgress, OfflineCard } from '../../../../lib/types';
-
-const GREEN = '#1E7D3A';
 
 export default function Kartlar() {
   const { id, topics } = useLocalSearchParams<{ id: string; topics?: string }>();
   const router = useRouter();
+  const back = useBack(id);
   const topicIds = topics ? topics.split(',') : undefined;
   const [progress, setProgress] = useState<CourseProgress | null>(null);
   const [queue, setQueue] = useState<OfflineCard[] | null>(null);
@@ -105,115 +105,117 @@ export default function Kartlar() {
     }
   }
 
-  const back = () => (router.canGoBack() ? router.back() : router.replace({ pathname: '/ders/[id]', params: { id } }));
   const card = queue?.[0];
+  const finished = done.known;
+  const total = finished + (queue?.length ?? 0);
 
   return (
-    <Screen>
-      <View style={styles.row}>
-        <Pressable onPress={back}>
-          <Text style={{ color: colors.primary, fontSize: 15 }}>‹ Ders</Text>
-        </Pressable>
-        {queue && queue.length > 0 && <Text style={styles.muted}>{queue.length} kart kaldı</Text>}
-      </View>
-      <Text style={styles.h1}>Flashcard</Text>
-      {error && <Text style={styles.error}>{error}</Text>}
-      {offline && (
-        <View style={{ backgroundColor: '#FFF4DC', borderRadius: 8, padding: 10, gap: 2 }}>
-          <Text style={{ color: '#7A5200', fontWeight: '600', fontSize: 14 }}>Çevrimdışı çalışıyorsun</Text>
-          <Text style={{ color: '#7A5200', fontSize: 13 }}>
-            Cihazdaki kartlar gösteriliyor.
-            {offline.pending ? ` ${offline.pending} tekrar internet gelince gönderilecek.` : ''}
-          </Text>
-        </View>
-      )}
-      {note && <Text style={{ color: GREEN, fontSize: 14 }}>{note}</Text>}
-
-      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-        {!progress || !queue ? (
-          !error && <ActivityIndicator color={colors.primary} />
-        ) : card ? (
-          <>
-            <Card style={{ minHeight: 220, justifyContent: 'center' }}>
-              {card.topic_title && <Text style={styles.muted}>{card.topic_title}</Text>}
-              <Text style={[styles.body, { fontSize: 20, fontWeight: '600', lineHeight: 28 }]}>{card.front}</Text>
-              {showBack && (
-                <View style={{ gap: 8, marginTop: 8, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border }}>
-                  <Text style={[styles.body, { fontSize: 16, lineHeight: 23 }]}>{card.back}</Text>
-                  {card.source && (
-                    <Pressable
-                      onPress={() =>
-                        router.push({
-                          pathname: '/kaynak/[docId]',
-                          params: { docId: card.source!.document_id, page: String(card.source!.page) },
-                        })
-                      }
-                    >
-                      <Text style={{ color: colors.primary, fontSize: 14 }}>
-                        Kaynak: {card.source.file_name}, sayfa {card.source.page} ›
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-              )}
-            </Card>
-            {showBack ? (
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ flex: 1 }}>
-                  <Button title="Tekrar göster" kind="secondary" onPress={() => answer(false)} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Button title="Biliyorum" onPress={() => answer(true)} />
-                </View>
-              </View>
-            ) : (
-              <Button title="Cevabı göster" onPress={() => setShowBack(true)} />
-            )}
-            <Text style={[styles.muted, { textAlign: 'center' }]}>
-              Üst üste 3 kez "Biliyorum" dediğin kart öğrenilmiş sayılır.
-            </Text>
-          </>
-        ) : progress.cards.total === 0 ? (
-          <Card>
-            {offline ? (
-              <Text style={styles.body}>Bu ders için cihazda kayıtlı kart yok. İnternete bağlanıp ekranı bir kez açınca kartlar cihaza indirilir.</Text>
-            ) : running ? (
-              <>
-                <ActivityIndicator color={colors.primary} />
-                <Text style={styles.body}>Kartlar hazırlanıyor. Her konu için 5-8 kart yazılıyor, birkaç dakika sürebilir.</Text>
-              </>
-            ) : (
-              <>
-                <Text style={styles.body}>
-                  {progress.cards.error
-                    ? `Kartlar hazırlanamadı: ${progress.cards.error}`
-                    : 'Bu derste henüz kart yok. Her konu için yüklediğin materyalden kartlar hazırlanır.'}
-                </Text>
-                <Button title={progress.cards.error ? 'Tekrar dene' : 'Kartları oluştur'} onPress={generate} />
-              </>
-            )}
-          </Card>
+    <Focus
+      title="Flashcard"
+      onClose={back}
+      progress={card ? finished / total : undefined}
+      right={
+        card && (
+          <T w="m" c={colors.muted}>
+            {queue!.length} kart kaldı
+          </T>
+        )
+      }
+      footer={
+        card &&
+        (showBack ? (
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Button title="Tekrar göster" tint="pembe" onPress={() => answer(false)} style={{ flex: 1 }} />
+            <Button title="Biliyorum" tint="yesil" onPress={() => answer(true)} style={{ flex: 1 }} />
+          </View>
         ) : (
-          <Card>
-            <Text style={styles.h2}>{done.known + done.again > 0 ? 'Bugünlük bu kadar!' : 'Şu an tekrar bekleyen kart yok.'}</Text>
-            {done.known + done.again > 0 && (
-              <Text style={styles.body}>
-                {done.known} kez bildin, {done.again} kez tekrar istedin{done.learned ? `, ${done.learned} kart öğrenildi` : ''}.
-              </Text>
-            )}
-            <Text style={styles.muted}>
-              Toplam {progress.cards.total} kart, {progress.cards.learned} tanesi öğrenildi. Bildiğin kartlar 1, 3 ve 7 gün sonra yeniden
-              gelir; testte yanlış yaptığın konuların kartları ertesi gün tekrar listene eklenir.
-            </Text>
-            {offline ? null : running ? (
-              <Text style={styles.muted}>Yeni konular için kartlar hazırlanıyor…</Text>
-            ) : (
-              <Button title="Yeni konular için kart oluştur" kind="secondary" onPress={generate} />
-            )}
-            <Button title="Derse dön" onPress={back} />
+          <Button title="Cevabı göster" onPress={() => setShowBack(true)} />
+        ))
+      }
+    >
+      <ErrorNote text={error} />
+      {offline && (
+        <Card tint="mavi" style={{ padding: 12, gap: 2 }}>
+          <T s={14} w="m" c={tints.mavi.ink}>
+            Çevrimdışı çalışıyorsun
+          </T>
+          <T s={13} c={colors.muted}>
+            Cihazdaki kartlar gösteriliyor.{offline.pending ? ` ${offline.pending} tekrar internet gelince gönderilecek.` : ''}
+          </T>
+        </Card>
+      )}
+      {note && (
+        <T s={14} c={tints.yesil.ink}>
+          {note}
+        </T>
+      )}
+
+      {!progress || !queue ? (
+        !error && <Loading />
+      ) : card ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={showBack ? 'Kartın ön yüzünü göster' : 'Cevabı göster'}
+          onPress={() => setShowBack(!showBack)}
+          style={[styles.card, { minHeight: 300, padding: 26, gap: 16, justifyContent: 'center', alignItems: 'center', borderRadius: 26 }, showBack && { backgroundColor: tints.yesil.bg, borderColor: tints.yesil.line }]}
+        >
+          {card.topic_title && <Tag tint={showBack ? 'yesil' : 'mor'} label={card.topic_title} />}
+          <T s={showBack ? 16 : 22} w={showBack ? 'm' : 'b'} c={showBack ? colors.muted : colors.text} style={{ textAlign: 'center' }}>
+            {card.front}
+          </T>
+          {showBack && (
+            <>
+              <T s={18} style={{ textAlign: 'center', lineHeight: 28 }}>
+                {card.back}
+              </T>
+              {card.source && (
+                <Pressable
+                  accessibilityRole="link"
+                  onPress={() => router.push({ pathname: '/kaynak/[docId]', params: { docId: card.source!.document_id, page: String(card.source!.page) } })}
+                >
+                  <T s={13} w="m" c={tints.yesil.ink}>
+                    {card.source.file_name}, s. {card.source.page}
+                  </T>
+                </Pressable>
+              )}
+            </>
+          )}
+        </Pressable>
+      ) : progress.cards.total === 0 ? (
+        offline ? (
+          <T>Bu ders için cihazda kayıtlı kart yok. İnternete bağlanıp bu ekranı bir kez açınca kartlar cihaza indirilir.</T>
+        ) : running ? (
+          <Loading text="Her konu için kartlar yazılıyor. Bu birkaç dakika sürebilir; bu ekrandan çıkabilirsin." />
+        ) : (
+          <Card tint="mavi" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
+            <T s={18} w="b" style={{ textAlign: 'center' }}>
+              {progress.cards.error ? 'Kartlar hazırlanamadı' : 'Bu dersin kartlarını hazırlayalım'}
+            </T>
+            <T c={colors.muted} style={{ textAlign: 'center' }}>
+              {progress.cards.error ?? 'Her konudan 4-7 kart çıkar. Bildiklerin seyrek, zorlandıkların sık gelir.'}
+            </T>
+            <Button title={progress.cards.error ? 'Tekrar dene' : 'Kartları oluştur'} onPress={generate} />
           </Card>
-        )}
-      </ScrollView>
-    </Screen>
+        )
+      ) : (
+        <Card tint="yesil" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
+          <T s={20} w="b">
+            {done.known + done.again > 0 ? 'Bugünlük bu kadar!' : 'Şu an bekleyen kart yok'}
+          </T>
+          {done.known + done.again > 0 && (
+            <T style={{ textAlign: 'center' }}>
+              {done.known} kez bildin, {done.again} kez tekrar istedin{done.learned ? `, ${done.learned} kart öğrenildi` : ''}.
+            </T>
+          )}
+          <T s={14} c={colors.muted} style={{ textAlign: 'center' }}>
+            {progress.cards.learned}/{progress.cards.total} kart öğrenildi. Bildiğin kartlar 1, 3 ve 7 gün sonra yeniden gelir; testte yanlış yaptığın konuların kartları ertesi güne eklenir.
+          </T>
+          <View style={[styles.wrap, { justifyContent: 'center' }]}>
+            <Button title="Derse dön" tint="yesil" onPress={back} />
+            {!offline && !running && <Button title="Yeni konular için kart" kind="plain" onPress={generate} />}
+          </View>
+        </Card>
+      )}
+    </Focus>
   );
 }

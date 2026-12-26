@@ -6,16 +6,17 @@ Ders PDF'lerini ve slaytlarını yükleyip sorulara kaynak sayfasıyla cevap ala
 
 ## Özellikler
 
-- **Kaynaklı soru cevap (RAG):** derse yüklenen PDF ve slaytlardan cevap verir, her cümlenin altında dosya adı ve sayfa numarası yazar; tıklanınca sayfa, alıntı sarıyla vurgulanmış hâlde açılır.
-- **Taranmış PDF okuma (OCR):** metni seçilemeyen sayfalar Tesseract (Türkçe) ile otomatik okunur.
-- **Çoktan seçmeli test:** üniversite için 4, YKS için 5 şıklı sorular; sınav modu (sonuç sonda) ve çalışma modu (anında geri bildirim).
+- **Soru sor:** önce derse yüklenen PDF ve slaytlardan cevap verir, dosya adı ve sayfasını gösterir; tıklanınca sayfa, alıntı işaretli açılır. Kaynakta olmayan sorular da sorulabilir; bu cevaplar "Genel bilgi, kaynağında yok" etiketiyle ayrı renkte görünür.
+- **Taranmış PDF okuma (OCR):** metni seçilemeyen sayfalar otomatik okunur.
+- **Çoktan seçmeli test:** ezber yerine uygulama, karşılaştırma ve neden-sonuç soruları; üniversite için 4, YKS için 5 şık; kolay, orta, zor; sınav ve çalışma modu. Konular kaynak kaynak ya da "Hepsini seç" ile seçilir.
 - **Yanlış konu takibi:** her konunun başarısı ölçülür, zayıf konulardan yeni test üretilir.
 - **Flashcard ve aralıklı tekrar:** kartlar 1, 3 ve 7 gün sonra tekrar gelir; internet yokken de çalışır.
 - **Açık uçlu sorular:** öğrencinin yazdığı cevap 100 üzerinden puanlanır, eksikler ve örnek cevap gösterilir.
-- **Özet ve kavram haritası:** her dosya için sayfa numaralı özet, dersin konularını bağlayan kavram haritası.
-- **Çalışma takvimi:** sınav tarihine kadar konular günlere dağıtılır, zayıf konular daha sık gelir.
+- **Konu özetleri ve kavram haritası:** dersi ve konularını tanıyıp konu konu özet çıkarır; kaynakta olmayan ek açıklamalar ayrı gösterilir.
+- **Düzenlenebilir çalışma planı:** toplam gün, tekrar günleri ve konuların kaç günde biteceği öğrenciye sorulur (ör. 10 gün çalışma ve test, 4 gün tekrar). Konu başka güne taşınabilir, gün türü değiştirilebilir, plan kaydırılabilir.
 - **İlerleme paneli:** günlük çalışma serisi, haftalık karşılaştırma, konu başarı çubukları.
 - **Tekrar hatırlatması:** telefonda seçilen saatte bildirim.
+- **Misafir girişi:** bağlantıyı açan herkes kayıt olmadan deneyebilir.
 
 ## Kullanılan teknolojiler
 
@@ -23,9 +24,9 @@ Ders PDF'lerini ve slaytlarını yükleyip sorulara kaynak sayfasıyla cevap ala
 | --- | --- |
 | Uygulama | Expo (React Native), TypeScript, expo-router; web, iOS, Android |
 | Sunucu | Python, FastAPI |
-| Dil modeli | Google Gemini (`gemini-2.5-flash`, ücretsiz katman, `google-genai` SDK) |
-| Vektör arama | PostgreSQL 16 + pgvector (Docker) |
-| Metin vektörleri | fastembed, `paraphrase-multilingual-mpnet-base-v2` (çok dilli, 768 boyut, yerelde çalışır) |
+| Dil modeli | Google Gemini (ücretsiz katman, `google-genai` SDK; bir modelin kotası dolunca sıradaki model denenir) |
+| Arama | PostgreSQL 16 + pgvector vektör araması ve Türkçe kelime araması birlikte |
+| Metin vektörleri | `gemini-embedding-001` (768 boyut); istenirse bilgisayarda çalışan fastembed modeli |
 | Belge okuma | PyMuPDF (PDF), python-pptx (slayt), Tesseract OCR (Türkçe) |
 | Giriş | scrypt ile şifre özeti + JWT |
 | Test | pytest, gerçek PostgreSQL üzerinde |
@@ -38,20 +39,25 @@ flowchart LR
   B --> C[("PostgreSQL + pgvector<br/>Docker, port 5433")]
   B --> D["Google Gemini API"]
   B --> E["PyMuPDF, python-pptx,<br/>Tesseract OCR"]
-  B --> F["fastembed<br/>metin vektörleri"]
 ```
 
-Uygulama yalnızca sunucuyla konuşur. Dosyalar sunucuda saklanır, metin sayfa sayfa çıkarılıp parçalara bölünür ve vektörleriyle birlikte veritabanına yazılır. Soru geldiğinde en yakın parçalar bulunur ve Gemini yalnızca bu parçalardan, kaynak göstererek cevap üretir.
+Uygulama yalnızca sunucuyla konuşur. Dosyalar sunucuda saklanır, metin sayfa sayfa çıkarılıp parçalara bölünür ve vektörleriyle birlikte veritabanına yazılır. Soru geldiğinde ilgili parçalar bulunur; Gemini kaynaktan gelen bilgiyi sayfasıyla, kendi genel bilgisini ayrı etiketle yazar. Gemini anahtarı yalnız sunucuda durur.
 
 ## Ekran görüntüleri
 
-| Çalışma takvimi | İlerleme paneli | Dosya özeti |
-| --- | --- | --- |
-| ![Çalışma takvimi](docs/ekran-goruntuleri/03_takvim.png) | ![İlerleme paneli](docs/ekran-goruntuleri/11_ilerleme.png) | ![Dosya özeti](docs/ekran-goruntuleri/04_ozet.png) |
+| Ders sayfası | Sohbet |
+| --- | --- |
+| ![Ders sayfası](docs/ekran-goruntuleri/ders.png) | ![Sohbet](docs/ekran-goruntuleri/sohbet.png) |
 
-| Açık uçlu soru sonucu | Çevrimdışı flashcard | Kavram haritası |
-| --- | --- | --- |
-| ![Açık uçlu soru sonucu](docs/ekran-goruntuleri/07_acik_sonuc.png) | ![Çevrimdışı flashcard](docs/ekran-goruntuleri/08_kart_cevrimdisi.png) | ![Kavram haritası](docs/ekran-goruntuleri/12_harita.png) |
+| Çalışma planı | Test |
+| --- | --- |
+| ![Çalışma planı](docs/ekran-goruntuleri/plan.png) | ![Test](docs/ekran-goruntuleri/test.png) |
+
+| Konu seçimi | Konu özeti |
+| --- | --- |
+| ![Konu seçimi](docs/ekran-goruntuleri/konu-secimi.png) | ![Konu özeti](docs/ekran-goruntuleri/ozet.png) |
+
+Görüntülerdeki yapay zeka metinleri örnek içeriktir.
 
 ## Yapı
 
@@ -61,6 +67,7 @@ Uygulama yalnızca sunucuyla konuşur. Dosyalar sunucuda saklanır, metin sayfa 
 | `server/` | Python sunucusu (FastAPI): giriş, dersler, dosya işleme, yapay zeka |
 | `db/init/` | Veritabanı şeması (PostgreSQL 16 + pgvector) |
 | `docker-compose.yml` | Veritabanını Docker'da çalıştırır |
+| `Dockerfile`, `render.yaml` | İnternette yayınlama |
 
 ## Çalıştırma (Windows, PowerShell)
 
@@ -81,28 +88,45 @@ copy env.example .env
 npm run web
 ```
 
-İlk dosya yüklendiğinde sunucu metin modelini (~1 GB) indirir. Yüklenen dosyalar `server/uploads` klasöründe durur.
+Yüklenen dosyalar veritabanında saklanır, `server/uploads` klasörü önbellektir.
+
+Eski sürümde yüklenen dosyalar kelime aramasıyla bulunmaya devam eder. Vektör araması da kullanılsın istenirse dosya yeniden yüklenir ya da eski yerel model seçilir: `pip install -r requirements-yerel.txt` ve `server/.env` içinde `EMBEDDINGS=yerel`.
+
+## İnternette yayınlama (ücretsiz)
+
+Sunucu ve web uygulaması tek adresten yayınlanır; bağlantıyı açan herkes misafir olarak girip belge yükleyebilir.
+
+1. [aistudio.google.com](https://aistudio.google.com) adresinden ücretsiz Gemini anahtarı alın.
+2. [neon.com](https://neon.com) üzerinde ücretsiz bir PostgreSQL projesi açıp bağlantı adresini (`postgresql://...`) kopyalayın. Tabloları sunucu kurar.
+3. [render.com](https://render.com) hesabına GitHub ile girin, **New > Blueprint** ile bu repoyu seçin. `DATABASE_URL` ve `GEMINI_API_KEY` sorulunca yapıştırın. Bu değerleri repoya yazmayın.
+4. Kurulum bitince Render'ın verdiği `https://....onrender.com` adresini paylaşın.
+
+Bilinmesi gerekenler:
+- Ücretsiz sunucu 15 dakika kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürer.
+- Gemini kotası herkes için ortaktır. Güncel sınırlar [AI Studio](https://aistudio.google.com/rate-limit) sayfasındadır. Bir kişi günde en çok 25 yapay zeka isteği yapabilir (`DAILY_AI_LIMIT`).
+- Ücretsiz katmana gönderilen içerik Google tarafından ürünlerini geliştirmek için kullanılabilir; kişisel belge yüklemeyin.
+- Yayında dosya sınırı 20 MB'dir ve taranmış sayfaları Gemini okur.
 
 ## Nasıl çalışır (ayrıntılı)
 
 1. Uygulama dosyayı `POST /courses/{id}/documents` ile sunucuya gönderir.
 2. Sunucu dosyayı diske kaydeder ve arka planda işler: metni sayfa sayfa çıkarır, dil modeliyle konu başlıklarını bulur, metni parçalara böler, her parçayı vektöre çevirip sayfa numarası ve konusuyla PostgreSQL'e (pgvector) kaydeder.
 3. Uygulama dosyanın durumunu (okunuyor, konular çıkarılıyor, hazır) birkaç saniyede bir yeniler.
-4. **Soru sor:** soru vektöre çevrilir, en yakın 5 parça bulunur, dil modeli yalnızca bu parçalardan cevap yazar; her cümlenin altında dosya adı ve sayfa vardır, tıklanınca sayfa alıntı vurgulu açılır.
-5. **Test çöz:** seçilen konulardan (seçilmezse tüm konulara dengeli dağıtılarak) rastgele parçalar alınır, dil modeli bunlardan üniversite derslerinde 4, YKS derslerinde 5 şıklı sorular yazar. Sunucu her soruyu denetler (şık sayısı, tekrar eden şık, geçersiz cevap) ve doğru cevabın yeri hep aynı olmasın diye şıkları karıştırır. Doğru cevap, test bitene (sınav modu) ya da soru cevaplanana (çalışma modu) kadar uygulamaya gönderilmez. "Bu soru hatalı" denen sorular puana ve konu takibine sayılmaz.
+4. **Soru sor:** vektör ve kelime aramasıyla en ilgili 8 parça bulunur. Dil modeli cevabı "kaynaktan" ve "genel bilgi" bölümlerine ayırır; sunucu, geçerli kaynağı olmayan her bölümü genel bilgi sayar ve alıntının gerçekten geçtiği sayfayı gösterir.
+5. **Test çöz:** seçilen konulardan (seçilmezse tüm konulara dengeli dağıtılarak) rastgele parçalar alınır, dil modeli bu konuları ölçen, üniversite derslerinde 4, YKS derslerinde 5 şıklı sorular yazar; senaryo ve çeldiriciler için kendi alan bilgisini kullanır. Sunucu her soruyu denetler (şık sayısı, tekrar eden şık, boşluk doldurma ya da "metne göre" kalıpları) ve doğru cevabın yeri hep aynı olmasın diye şıkları karıştırır. Doğru cevap, test bitene (sınav modu) ya da soru cevaplanana (çalışma modu) kadar uygulamaya gönderilmez. "Bu soru hatalı" denen sorular puana ve konu takibine sayılmaz.
 6. **Konu başarısı:** her konunun son 10 cevabına bakılır; %60 altı zayıf, %60-80 orta, %80 üstü iyi. "Zayıf konulardan test" seçilince soruların yarısı zayıf konulardan gelir.
-7. **Flashcard:** dosya işlendikten sonra her konu için 5-8 kart arka planda hazırlanır (her kartta kaynak sayfa var). "Biliyorum" denen kart 1, 3 ve 7 gün sonra tekrar gelir, üst üste 3 kez bilinen kart öğrenilmiş sayılır. "Tekrar göster" denen kart aynı oturumun sonuna eklenir. Testte yanlış yapılan konunun kartları ertesi günün tekrarına eklenir.
+7. **Flashcard:** öğrenci isteyince her konu için 4-7 kart arka planda hazırlanır (her kartta kaynak sayfa var). "Biliyorum" denen kart 1, 3 ve 7 gün sonra tekrar gelir, üst üste 3 kez bilinen kart öğrenilmiş sayılır. "Tekrar göster" denen kart aynı oturumun sonuna eklenir. Testte yanlış yapılan konunun kartları ertesi günün tekrarına eklenir.
 
-8. **Çalışma takvimi:** ders sayfasından sınav tarihi girilir. Sunucu kalan günlere konuları dağıtır; zayıf ve henüz çözülmemiş konular daha sık gelir, son gün genel tekrardır. Her günün kartında o gün bekleyecek flashcard sayısı ve bugünün konularından test, kart ve açık uçlu soru düğmeleri vardır.
+8. **Çalışma planı:** öğrenci toplam gün sayısını, tekrar günlerini ve konuların kaç günde biteceğini seçer. Sunucu konuları sırayla dağıtır, kalan çalışma günlerine zayıf konulardan başlayan testler, sona tekrar koyar. Plan saklanır; öğrenci günlerin türünü ve konularını değiştirebilir, planı bir gün kaydırabilir.
 9. **İlerleme paneli:** günlük çalışma serisi (test, açık uçlu soru ya da kart tekrarı yapılan günler), son 7 günün grafiği, bu hafta ile geçen haftanın karşılaştırması, zayıf konular ve konu başarı çubukları.
-10. **Özet ve kavram haritası:** her dosya için kısa özet, önemli noktalar ve temel kavramlar sayfa numaralarıyla çıkarılır (tıklanınca o sayfa açılır). Kavram haritası dersin konularını ve önemli kavramları bağlantılarıyla çizer. İkisi de bir kez üretilip saklanır, "yeniden çıkar" denmedikçe Gemini kotası harcamaz.
+10. **Özet ve kavram haritası:** her dosyanın dersi ve konuları tanınır; konu konu özet, önemli noktalar ve kavramlar sayfa numaralarıyla çıkarılır. Modelin kaynak dışından eklediği açıklama ayrı renkte durur. Kavram haritası dersin konularını ve önemli kavramları bağlantılarıyla çizer. İkisi de bir kez üretilip saklanır, "yeniden çıkar" denmedikçe Gemini kotası harcamaz.
 11. **Açık uçlu sorular:** materyalden bir soru üretilir, öğrenci cevabını kendi cümleleriyle yazar. Dil modeli cevabı 100 üzerinden puanlar, doğru yazılanları ve eksikleri ayrı listeler, örnek cevabı ve kaynak sayfayı gösterir. 60 ve üstü konu başarısına doğru, altı yanlış olarak sayılır ve o konunun kartları ertesi güne eklenir.
 12. **Tekrar hatırlatması (yalnız telefonda):** Derslerim ekranının altından açılır, saat seçilir (9, 13, 19, 21). O saatte tekrar bekleyen kart varsa telefon bildirim gösterir; bildirime dokununca ilgili dersin kartları açılır. Web tarayıcısında bildirim yoktur.
 13. **Çevrimdışı flashcard:** kart ekranı her açıldığında kartlar cihaza kaydedilir. İnternet yokken kayıtlı kartlarla çalışılır, yapılan tekrarlar cihazda bekler ve internet gelince ekran tekrar açıldığında sunucuya, tekrarın yapıldığı saatle gönderilir.
 
-Veritabanı değişiklikleri (`db/init/002_surum2.sql`) sunucu her açıldığında otomatik uygulanır; eski veritabanını silmenize gerek yoktur.
+Veritabanı değişiklikleri (`db/init/002_surum2.sql`, `003_surum3.sql`) sunucu her açıldığında otomatik uygulanır; eski veritabanını silmenize gerek yoktur.
 
-Dil modeli Google Gemini'nin ücretsiz katmanıdır (`GEMINI_MODEL`, varsayılan `gemini-2.5-flash`). Ücretsiz API anahtarı [aistudio.google.com](https://aistudio.google.com) adresinden alınır ve `server/.env` içindeki `GEMINI_API_KEY` satırına yazılır.
+Dil modeli Google Gemini'nin ücretsiz katmanıdır. Modeller `GEMINI_MODELS` sırasıyla denenir. Ücretsiz API anahtarı [aistudio.google.com](https://aistudio.google.com) adresinden alınır ve `server/.env` içindeki `GEMINI_API_KEY` satırına yazılır.
 
 ## Demo hesabı (sunum için)
 
@@ -112,7 +136,7 @@ Sunucu klasöründe, sanal ortam açıkken:
 python -m scripts.demo_verisi
 ```
 
-Bu komut `demo/` klasörüne iki örnek ders PDF'i yazar (Hafta 3 normal, Hafta 5 taranmış) ve `demo@ornek.com` / `demo1234` hesabını kurar. Hesapta "Yapay Zeka (Demo)" dersi, 7 konu, her konu için flashcard'lar yanlışları olan bitmiş bir sınav, son 5 güne yayılmış kart tekrarları (ilerleme panelinde 5 günlük seri) ve 14 gün sonraya sınav tarihi hazır gelir; "A* ve sezgisel fonksiyonlar" konusu zayıf görünür. Konu başlıkları ve kartlar hazır verildiği için bu adım Gemini kotası harcamaz. Komut her çalıştığında demo hesabını sıfırlar.
+Bu komut `demo/` klasörüne iki örnek ders PDF'i yazar (Hafta 3 normal, Hafta 5 taranmış) ve `demo@ornek.com` / `demo1234` hesabını kurar. Hesapta "Yapay Zeka (Demo)" dersi, 7 konu, her konu için flashcard'lar yanlışları olan bitmiş bir sınav, son 5 güne yayılmış kart tekrarları (ilerleme panelinde 5 günlük seri) 10+4 günlük çalışma planı ve 14 gün sonraya sınav tarihi hazır gelir; "A* ve sezgisel fonksiyonlar" konusu zayıf görünür. Konu başlıkları ve kartlar hazır verildiği için bu adım Gemini kotası harcamaz. Komut her çalıştığında demo hesabını sıfırlar.
 
 Sunumda canlı göstermek için: "A* algoritması hangi düğümü seçer?" diye sorup kaynağa tıklayın, sonra "Zayıf konulardan test" ile çalışma modunda birkaç soru çözün. Bu ikisi Gemini ile canlı çalışır. `demo/` klasöründeki PDF'leri yeni bir derse yükleyerek taranmış PDF okumayı da gösterebilirsiniz.
 
@@ -124,7 +148,7 @@ Kaynak görüntüleyici taranmış sayfalarda da alıntıyı sarıyla işaretler
 
 `server/.env` içindeki `OCR_ENGINE` ile değiştirilebilir:
 - `auto` (varsayılan): dil dosyası varsa Tesseract, yoksa Gemini.
-- `gemini`: sayfa görüntülerini Gemini'ye gönderir. Bozuk taramalarda ya da el yazısında daha iyi okuyabilir ama ücretsiz katmanın dakika ve gün sınırına takılabilir (4 sayfa bir istek).
+- `gemini`: sayfa görüntülerini Gemini'ye gönderir. Bozuk taramalarda ya da el yazısında daha iyi okuyabilir ama ücretsiz katmanın dakika ve gün sınırına takılabilir (8 sayfa bir istek).
 - `kapali`: taranmış sayfalar okunmaz.
 
 ## Telefonda denemek

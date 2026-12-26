@@ -1,9 +1,12 @@
-"""Dil modeli çağrıları.
+"""Google Gemini çağrıları.
 
-Varsayılan sağlayıcı Google Gemini'nin ücretsiz katmanıdır (LLM_PROVIDER=gemini).
-Ücretli Claude API'ye geçmek için .env içinde LLM_PROVIDER=claude yazılır.
+Ücretsiz katmanda her modelin dakika ve gün kotası ayrıdır. Bir modelin kotası dolduğunda ya da model
+yanıt vermediğinde sıradaki modele geçilir; böylece kullanılabilir toplam istek sayısı artar.
 """
 
+import logging
+import threading
+import time
 from functools import lru_cache
 from typing import TypeVar
 
@@ -11,28 +14,38 @@ from pydantic import BaseModel
 
 from .config import get_settings
 
+log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+MINUTE_WAIT = 60       # dakika kotası dolan model bu kadar saniye atlanır
+DAY_WAIT = 60 * 60     # gün kotası dolan ya da bulunamayan model bir saat atlanır
 
 
 class LLMError(RuntimeError):
     """Kullanıcıya gösterilebilecek, Türkçe açıklamalı model hatası."""
 
 
-def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", images: list[bytes] | None = None) -> T:
-    """Modelden şemaya uyan, doğrulanmış bir yanıt alır. images: isteğe bağlı PNG sayfa görüntüleri."""
-    provider = get_settings().llm_provider.lower()
-    if provider == "gemini":
-        return _gemini_parse(prompt, schema, system, images or [])
-    if provider == "claude":
-        return _claude_parse(prompt, schema, system, effort, images or [])
-    raise LLMError(f"Bilinmeyen LLM_PROVIDER: {provider} (gemini veya claude olmalı)")
+_lock = threading.Lock()
+_blocked: dict[str, float] = {}  # model -> yeniden denenebileceği zaman
 
 
-# --- Google Gemini (ücretsiz katman) ------------------------------------
+def _block(model: str, seconds: float) -> None:
+    with _lock:
+        _blocked[model] = time.monotonic() + seconds
+
+
+def model_order(effort: str) -> list[str]:
+    """Zor işlerde (soru, özet) güçlü modeller, basit işlerde (OCR, konu başlığı) kotası bol 'lite' modeller önce gelir."""
+    models = [m.strip() for m in get_settings().gemini_models.split(",") if m.strip()]
+    if effort == "low":
+        models.sort(key=lambda m: "lite" not in m)
+    with _lock:
+        now = time.monotonic()
+        return [m for m in models if _blocked.get(m, 0) <= now]
 
 
 @lru_cache
-def _gemini_client():
+def gemini_client():
     from google import genai
 
     key = get_settings().gemini_api_key
@@ -41,75 +54,44 @@ def _gemini_client():
     return genai.Client(api_key=key)
 
 
-def _gemini_parse(prompt: str, schema: type[T], system: str, images: list[bytes]) -> T:
+def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", images: list[bytes] | None = None) -> T:
+    """Modelden şemaya uyan, doğrulanmış bir yanıt alır. images: isteğe bağlı PNG sayfa görüntüleri."""
     from google.genai import errors, types
 
+    client = gemini_client()
     contents: str | list = prompt
     if images:
         contents = [types.Part.from_bytes(data=img, mime_type="image/png") for img in images] + [prompt]
-    try:
-        response = _gemini_client().models.generate_content(
-            model=get_settings().gemini_model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                response_mime_type="application/json",
-                response_schema=schema,
-                temperature=0.3,
-            ),
-        )
-    except errors.ClientError as e:
-        if e.code == 429:
-            raise LLMError("Gemini ücretsiz kullanım sınırı doldu. Bir dakika bekleyip tekrar deneyin.") from e
-        if e.code in (400, 401, 403):
-            raise LLMError("Gemini anahtarı geçersiz ya da yetkisiz. GEMINI_API_KEY değerini kontrol edin.") from e
-        raise LLMError(f"Gemini isteği başarısız oldu ({e.code}).") from e
-    except errors.ServerError as e:
-        raise LLMError("Gemini şu an yanıt vermiyor. Biraz sonra tekrar deneyin.") from e
-
-    parsed = response.parsed
-    if isinstance(parsed, schema):
-        return parsed
-    if response.text:
-        try:
-            return schema.model_validate_json(response.text)
-        except ValueError:
-            pass
-    raise LLMError("Model geçerli bir yanıt üretmedi. Tekrar deneyin.")
-
-
-# --- Anthropic Claude (isteğe bağlı, ücretli) ---------------------------
-
-
-@lru_cache
-def _claude_client():
-    import anthropic
-
-    return anthropic.Anthropic(api_key=get_settings().anthropic_api_key or None)
-
-
-def _claude_parse(prompt: str, schema: type[T], system: str, effort: str, images: list[bytes]) -> T:
-    import base64
-
-    content: str | list = prompt
-    if images:
-        content = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(img).decode()}}
-            for img in images
-        ] + [{"type": "text", "text": prompt}]
-    response = _claude_client().beta.messages.parse(
-        model=get_settings().claude_model,
-        max_tokens=16000,
-        system=system,
-        messages=[{"role": "user", "content": content}],
-        output_format=schema,
-        output_config={"effort": effort},
-        # Güvenlik filtresi isteği reddederse sunucu tarafında uygun bir modelle yeniden dener.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+    config = types.GenerateContentConfig(
+        system_instruction=system,
+        response_mime_type="application/json",
+        response_schema=schema,
+        temperature=0.2 if effort == "low" else 0.7,
     )
-    if response.stop_reason == "refusal":
-        raise LLMError("Model isteği yanıtlamadı.")
-    if response.stop_reason == "max_tokens" or response.parsed_output is None:
-        raise LLMError("Model yanıtı eksik kaldı.")
-    return response.parsed_output
+    problem = "Gemini ücretsiz kullanım sınırı doldu. Bir dakika bekleyip tekrar deneyin; sürerse günlük kota dolmuştur ve ertesi gün yenilenir."
+    for model in model_order(effort):
+        try:
+            response = client.models.generate_content(model=model, contents=contents, config=config)
+        except errors.ClientError as e:
+            if e.code == 429:
+                _block(model, DAY_WAIT if "PerDay" in str(e) else MINUTE_WAIT)
+            elif e.code == 404:
+                _block(model, DAY_WAIT)
+                problem = "Ayarlı Gemini modelleri bulunamadı. GEMINI_MODELS değerini kontrol edin."
+            elif e.code in (401, 403) or "API key" in str(e):
+                raise LLMError("Gemini anahtarı geçersiz ya da yetkisiz. GEMINI_API_KEY değerini kontrol edin.") from e
+            else:
+                raise LLMError(f"Gemini isteği başarısız oldu ({e.code}).") from e
+            log.warning("%s atlandı (%s), sıradaki model denenecek", model, e.code)
+            continue
+        except errors.ServerError:
+            _block(model, 20)
+            problem = "Gemini şu an yanıt vermiyor. Biraz sonra tekrar deneyin."
+            continue
+        if isinstance(response.parsed, schema):
+            return response.parsed
+        try:
+            return schema.model_validate_json(response.text or "")
+        except ValueError:
+            problem = "Model geçerli bir yanıt üretmedi. Tekrar deneyin."
+    raise LLMError(problem)

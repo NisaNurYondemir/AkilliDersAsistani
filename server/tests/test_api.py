@@ -57,6 +57,7 @@ def test_upload_processes_document(client, monkeypatch):
     )
     assert r.status_code == 202, r.text
 
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     detail = client.get(f"/courses/{course['id']}", headers=h).json()
     doc = detail["documents"][0]
     assert doc["status"] == "hazir", doc
@@ -82,6 +83,7 @@ def test_delete_document_and_course(client, monkeypatch):
         flashcards, "generate_cards", lambda groups: [NewCard(g.topic_id, e.chunk_id, "ön", "arka") for g in groups for e in g.excerpts]
     )
     h, course = _setup_course(client, monkeypatch)
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     detail = client.get(f"/courses/{course['id']}", headers=h).json()
     doc = detail["documents"][0]
     assert detail["topics"] and client.get(f"/courses/{course['id']}/progress", headers=h).json()["cards"]["total"] == 2

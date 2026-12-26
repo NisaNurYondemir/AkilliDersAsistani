@@ -1,39 +1,43 @@
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+
 from app import flashcards, open_questions, plan, quiz, summary
 from app.db import connect
 from app.flashcards import NewCard
 from app.open_questions import GenOpen, Grade
-from app.summary import Concept, ConceptMap, DocSummary, KeyPoint, MapEdge, MapNode
+from app.summary import Concept, ConceptMap, DocSummary, KeyPoint, MapEdge, MapNode, Section
 
 from .test_api import register
 from .test_qa import _setup_course
 from .test_quiz import _correct, _fake_generate
 
-T = [{"id": "a", "title": "A", "level": "zayif"}, {"id": "b", "title": "B", "level": "iyi"},
-     {"id": "c", "title": "C", "level": None}, {"id": "d", "title": "D", "level": "orta"}]
+T = [{"id": i, "level": lv} for i, lv in (("a", "iyi"), ("b", "zayif"), ("c", None), ("d", "orta"), ("e", None))]
 
 
-def test_plan_weights_weak_topics_and_ends_with_review():
-    today = date(2026, 12, 1)
-    days = plan.make_plan(today, today + timedelta(days=8), T, {today - timedelta(days=2): 3, today: 2, today + timedelta(days=3): 4})
-    assert len(days) == 8 and days[0].date == today and days[-1].review_day
-    counts = {t["id"]: 0 for t in T}
-    for d in days[:-1]:
-        ids = [t["id"] for t in d.topics]
-        assert len(ids) == len(set(ids)) and ids
-        for i in ids:
-            counts[i] += 1
-    assert counts["a"] > counts["b"] and all(counts.values())  # zayıf konu daha sık, hepsi en az bir kez
-    assert [t["id"] for t in days[-1].topics][0] == "a"
-    assert days[0].cards_due == 5 and days[3].cards_due == 4 and days[1].cards_due == 0
+def test_plan_ten_days_study_four_days_review():
+    days = plan.make_plan(date(2026, 12, 1), 10, 4, 5, T)
+    assert [d["kind"] for d in days] == ["calisma"] * 5 + ["test"] * 5 + ["tekrar"] * 4
+    assert (days[0]["date"], days[-1]["date"]) == ("2026-12-01", "2026-12-14")
+    assert [d["topic_ids"] for d in days[:5]] == [["a"], ["b"], ["c"], ["d"], ["e"]]  # ders sırası
+    assert days[5]["topic_ids"][0] == "b"  # testler zayıf konudan başlar
+    review = [t for d in days[10:] for t in d["topic_ids"]]
+    assert set(review) == set("abcde") and review[0] == "b"
 
 
-def test_plan_short_and_past_exam():
-    today = date(2026, 12, 1)
-    assert plan.make_plan(today, today, T) == []
-    two = plan.make_plan(today, today + timedelta(days=2), T)
-    assert len(two) == 2 and not any(d.review_day for d in two)
+def test_plan_few_and_many_topics():
+    start = date(2026, 12, 1)
+    assert [d["topic_ids"] for d in plan.make_plan(start, 4, 0, 4, T[:2])] == [["a"], ["a"], ["b"], ["b"]]
+    many = [{"id": str(i), "level": None} for i in range(20)]
+    days = plan.make_plan(start, 3, 1, 3, many)
+    assert sum(len(d["topic_ids"]) for d in days[:3]) == 20 and max(len(d["topic_ids"]) for d in days[:3]) == 7
+    assert len(days[3]["topic_ids"]) == 20
+
+
+@pytest.mark.parametrize("args", [(0, 1, 1, T), (3, 0, 4, T), (3, 0, 2, []), (170, 20, 5, T)])
+def test_plan_rejects_bad_settings(args):
+    with pytest.raises(ValueError):
+        plan.make_plan(date(2026, 12, 1), *args)
 
 
 def test_streaks():
@@ -49,18 +53,38 @@ def _cards(monkeypatch):
     monkeypatch.setattr(flashcards, "generate_cards", lambda groups: [NewCard(g.topic_id, e.chunk_id, f"ön {e.page}", "arka") for g in groups for e in g.excerpts])
 
 
-def test_exam_date_plan_and_stats(client, monkeypatch, db_url):
+def test_plan_is_saved_and_editable(client, monkeypatch):
+    h, course = _setup_course(client, monkeypatch)
+    url = f"/courses/{course['id']}/plan"
+    p = client.get(url, headers=h).json()
+    assert p["settings"] is None and p["days"] == []
+    assert client.put(f"{url}/days", json={"days": [{"date": p["today"], "kind": "bos"}]}, headers=h).status_code == 404
+    assert client.post(url, json={"study_days": 2, "review_days": 1, "topic_days": 5}, headers=h).status_code == 400
+
+    p = client.post(url, json={"study_days": 3, "review_days": 2, "topic_days": 1}, headers=h).json()
+    assert [d["kind"] for d in p["days"]] == ["calisma", "test", "test", "tekrar", "tekrar"]
+    days = p["days"]
+    days[0]["done"] = True
+    days[1] |= {"kind": "bos", "topic_ids": []}
+    days[2]["topic_ids"].append("00000000-0000-0000-0000-000000000000")  # var olmayan konu görünmez
+    saved = client.put(f"{url}/days", json={"days": days}, headers=h).json()["days"]
+    assert saved[0]["done"] and saved[1]["kind"] == "bos" and len(saved[2]["topic_ids"]) == 1
+    assert client.get(url, headers=h).json()["days"] == saved
+    assert client.put(f"{url}/days", json={"days": [days[0], days[0]]}, headers=h).status_code == 400
+    other = register(client, "baska@ornek.com")
+    assert client.get(url, headers=other).status_code == 404
+    assert client.delete(url, headers=h).json() == {"deleted": True}
+    assert client.get(url, headers=h).json()["settings"] is None
+
+
+def test_exam_date_and_stats(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
     cid = course["id"]
-    assert client.get(f"/courses/{cid}/plan", headers=h).json()["days"] == []
-    exam = (datetime.now(timezone.utc) + timedelta(hours=3)).date() + timedelta(days=5)
+    client.post(f"/courses/{cid}/flashcards/generate", headers=h)
+    exam = (datetime.now(timezone.utc) + timedelta(days=5)).date()
     assert client.put(f"/courses/{cid}/exam-date", json={"exam_date": exam.isoformat()}, headers=h).status_code == 200
     assert client.get(f"/courses/{cid}", headers=h).json()["exam_date"] == exam.isoformat()
-    p = client.get(f"/courses/{cid}/plan", headers=h).json()
-    assert p["days_left"] == 5 and len(p["days"]) == 5 and p["days"][0]["is_today"]
-    assert p["days"][0]["cards_due"] == 2 and p["days"][-1]["review_day"]
-    assert p["days"][0]["topics"][0]["title"] == "Arama"
 
     s = client.get(f"/courses/{cid}/stats", headers=h).json()
     assert s["streak"] == 0 and s["this_week"]["questions"] == 0 and len(s["days"]) == 7
@@ -85,6 +109,7 @@ def test_exam_date_plan_and_stats(client, monkeypatch, db_url):
 def test_review_rejects_future_time(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     card = client.get(f"/courses/{course['id']}/flashcards/due", headers=h).json()[0]
     future = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
     client.post(f"/flashcards/{card['id']}/review", json={"known": False, "reviewed_at": future}, headers=h)
@@ -96,6 +121,7 @@ def test_review_rejects_future_time(client, monkeypatch, db_url):
 def test_offline_cards_and_reminder(client, monkeypatch):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     cards = client.get(f"/courses/{course['id']}/flashcards/offline", headers=h).json()
     assert len(cards) == 2 and cards[0]["due_at"] and cards[0]["source"]["file_name"] == "Hafta3.pdf"
     at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
@@ -114,7 +140,9 @@ def test_document_summary(client, monkeypatch):
     def fake(prompt, schema, **k):
         seen["prompt"] = prompt
         return DocSummary(
+            course="Yapay Zeka",
             summary="A* algoritması anlatılıyor.",
+            sections=[Section(title="A*", page=2, text="Maliyet ve tahmin toplanır.", extra="Harita uygulamaları buna benzer çalışır.")],
             key_points=[KeyPoint(text="f = g + h", page=2), KeyPoint(text="olmayan sayfa", page=99)],
             concepts=[Concept(name="A*", definition="En iyi öncelikli arama.", page=2), Concept(name="a*", definition="tekrar", page=2)],
         )
@@ -125,6 +153,7 @@ def test_document_summary(client, monkeypatch):
     assert r["summary"]["summary"].startswith("A*")
     assert [k["page"] for k in r["summary"]["key_points"]] == [2]
     assert len(r["summary"]["concepts"]) == 1
+    assert r["summary"]["course"] == "Yapay Zeka" and r["summary"]["sections"][0]["extra"].startswith("Harita")
     assert client.get(f"/documents/{doc['id']}/summary", headers=h).json()["summary"]["concepts"][0]["name"] == "A*"
     other = register(client, "baska@ornek.com")
     assert client.post(f"/documents/{doc['id']}/summary", headers=other).status_code == 404
@@ -169,6 +198,7 @@ def test_concept_map_endpoint(client, monkeypatch):
 def test_open_question_flow_counts_for_topic(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
+    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
     prompts = []
 
     def fake(prompt, schema, **k):

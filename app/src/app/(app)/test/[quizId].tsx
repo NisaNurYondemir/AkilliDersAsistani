@@ -1,14 +1,14 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
-import { Button, Card, Screen, styles } from '../../../components/ui';
+import { Icon } from '../../../components/icon';
+import { Accordion, Button, Card, ErrorNote, Focus, Loading, Ring, T, Tag, styles } from '../../../components/ui';
 import { api } from '../../../lib/api';
-import { colors } from '../../../lib/theme';
+import { colors, tints } from '../../../lib/theme';
 import type { Quiz, QuizQuestion, QuizSource } from '../../../lib/types';
 
 const LETTERS = 'ABCDE';
-const GREEN = '#1E7D3A';
 
 export default function TestEkrani() {
   const { quizId } = useLocalSearchParams<{ quizId: string }>();
@@ -67,21 +67,25 @@ export default function TestEkrani() {
     router.push({ pathname: '/kaynak/[docId]', params: { docId: s.document_id, page: String(s.page) } });
   }
 
-  const back = () =>
-    quiz ? router.replace({ pathname: '/ders/[id]', params: { id: quiz.course_id } }) : router.replace('/derslerim');
+  const back = () => (quiz ? router.replace({ pathname: '/ders/[id]', params: { id: quiz.course_id } }) : router.replace('/derslerim'));
 
   if (!quiz) {
     return (
-      <Screen>
-        {error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color={colors.primary} />}
-      </Screen>
+      <Focus title="Test" onClose={back}>
+        {error ? <ErrorNote text={error} /> : <Loading />}
+      </Focus>
     );
   }
 
   if (quiz.finished_at) {
-    return <Results quiz={quiz} onBack={back} onSource={openSource} onRetry={(topics) =>
-      router.replace({ pathname: '/ders/[id]/test', params: { id: quiz.course_id, topics: topics.join(',') } })
-    } />;
+    return (
+      <Results
+        quiz={quiz}
+        onBack={back}
+        onSource={openSource}
+        onRetry={(topics) => router.replace({ pathname: '/ders/[id]/test', params: { id: quiz.course_id, topics: topics.join(',') } })}
+      />
+    );
   }
 
   const q = quiz.questions[index];
@@ -92,89 +96,80 @@ export default function TestEkrani() {
   const blanks = quiz.questions.filter((x) => x.chosen_index === null && !x.flagged).length;
 
   return (
-    <Screen>
-      <View style={styles.row}>
-        <Pressable onPress={back}>
-          <Text style={{ color: colors.primary, fontSize: 15 }}>‹ {quiz.course_name}</Text>
-        </Pressable>
-        <Text style={styles.muted}>{study ? 'Çalışma modu' : 'Sınav modu'}</Text>
-      </View>
-
-      {/* Soru numaraları */}
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-        {quiz.questions.map((x, i) => (
-          <Pressable
-            key={x.id}
-            onPress={() => setIndex(i)}
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderWidth: i === index ? 2 : 1,
-              borderColor: i === index ? colors.primary : colors.border,
-              backgroundColor: dotColor(x, study),
-            }}
-          >
-            <Text style={{ fontSize: 12, color: dotColor(x, study) === colors.card ? colors.text : '#fff' }}>{i + 1}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-        <Card>
-          <Text style={styles.muted}>
-            Soru {index + 1}/{total}
-            {q.topic_title ? ` · ${q.topic_title}` : ''}
-          </Text>
-          <Text style={[styles.body, { fontSize: 17, lineHeight: 24 }]}>{q.stem}</Text>
-          <View style={{ gap: 8, marginTop: 4 }}>
-            {q.options.map((o, i) => (
-              <Option
-                key={i}
-                letter={LETTERS[i]}
-                text={o}
-                state={optionState(q, i, study)}
-                disabled={q.flagged || (study && q.chosen_index !== null)}
-                onPress={() => choose(q, i)}
-              />
-            ))}
-          </View>
-
-          {q.flagged && <Text style={styles.muted}>Bu soruyu hatalı olarak işaretledin; puana ve konu takibine sayılmayacak.</Text>}
-          {study && revealed && !q.flagged && (
-            <Text style={{ fontWeight: '600', color: q.chosen_index === q.correct_index ? GREEN : colors.danger }}>
-              {q.chosen_index === q.correct_index ? 'Doğru!' : `Yanlış. Doğru cevap ${LETTERS[q.correct_index!]}.`}
-            </Text>
+    <Focus
+      title={study ? 'Çalışma modu' : 'Sınav modu'}
+      right={
+        <T w="m" c={colors.muted}>
+          {index + 1}/{total}
+        </T>
+      }
+      progress={(total - blanks) / total}
+      onClose={back}
+      footer={
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Button title="Önceki" kind="soft" onPress={() => setIndex(index - 1)} disabled={index === 0} />
+          {last ? (
+            <Button title={blanks > 0 ? `Bitir (${blanks} boş)` : 'Testi bitir'} onPress={finish} busy={busy} style={{ flex: 1 }} />
+          ) : (
+            <Button title="Sonraki" onPress={() => setIndex(index + 1)} style={{ flex: 1 }} />
           )}
-          {revealed && <Explanation q={q} onSource={openSource} />}
-          {!q.flagged && (
-            <Pressable onPress={() => flag(q)}>
-              <Text style={{ color: colors.muted, fontSize: 13, textDecorationLine: 'underline' }}>Bu soru hatalı</Text>
-            </Pressable>
-          )}
-        </Card>
-
-        {error && <Text style={styles.error}>{error}</Text>}
-
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <Button title="‹ Önceki" kind="secondary" onPress={() => setIndex(index - 1)} disabled={index === 0} />
-          </View>
-          <View style={{ flex: 1 }}>
-            {last ? (
-              <Button title="Testi bitir" onPress={finish} busy={busy} />
-            ) : (
-              <Button title="Sonraki ›" onPress={() => setIndex(index + 1)} />
-            )}
-          </View>
         </View>
-        {!last && (
-          <Button title={blanks > 0 ? `Testi bitir (${blanks} boş soru)` : 'Testi bitir'} kind="secondary" onPress={finish} busy={busy} />
+      }
+    >
+      <View style={{ gap: 14, paddingTop: 8 }}>
+        {q.topic_title && (
+          <T s={13} w="m" c={colors.primary}>
+            {q.topic_title}
+          </T>
         )}
-      </ScrollView>
-    </Screen>
+        <T s={19} w="m" style={{ lineHeight: 28 }}>
+          {q.stem}
+        </T>
+        <View style={{ gap: 10 }}>
+          {q.options.map((o, i) => (
+            <Option key={i} letter={LETTERS[i]} text={o} state={optionState(q, i, study)} disabled={q.flagged || (study && q.chosen_index !== null)} onPress={() => choose(q, i)} />
+          ))}
+        </View>
+        {study && revealed && !q.flagged && (
+          <T w="b" c={q.chosen_index === q.correct_index ? tints.yesil.ink : tints.pembe.ink}>
+            {q.chosen_index === q.correct_index ? 'Doğru!' : `Doğru cevap ${LETTERS[q.correct_index!]}`}
+          </T>
+        )}
+        {revealed && <Explanation q={q} onSource={openSource} />}
+        <ErrorNote text={error} />
+        {q.flagged ? (
+          <T s={13} c={colors.muted}>
+            Bu soruyu hatalı işaretledin; puana ve konu takibine sayılmayacak.
+          </T>
+        ) : (
+          <Pressable accessibilityRole="button" onPress={() => flag(q)} hitSlop={8} style={{ flexDirection: 'row', gap: 6, alignItems: 'center', alignSelf: 'flex-start' }}>
+            <Icon name="flag" size={13} color={colors.muted} />
+            <T s={13} c={colors.muted}>
+              Bu soru hatalı
+            </T>
+          </Pressable>
+        )}
+        <Accordion bare title="Sorular arasında geç" subtitle={blanks ? `${blanks} boş soru` : 'Hepsi cevaplandı'}>
+          <View style={[styles.wrap, { gap: 6 }]}>
+            {quiz.questions.map((x, i) => {
+              const c = dotColor(x, study);
+              return (
+                <Pressable
+                  key={x.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Soru ${i + 1}`}
+                  onPress={() => setIndex(i)}
+                  style={{ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: i === index ? 2 : 1, borderColor: i === index ? tints.mor.ink : colors.border, backgroundColor: c }}
+                >
+                  <T s={13}>{i + 1}</T>
+                </Pressable>
+              );
+            })}
+          </View>
+          {!last && blanks > 0 && <Button title={`Testi şimdi bitir (${blanks} boş)`} kind="soft" small onPress={finish} busy={busy} />}
+        </Accordion>
+      </View>
+    </Focus>
   );
 }
 
@@ -189,110 +184,96 @@ function optionState(q: QuizQuestion, i: number, study: boolean): OptState {
 }
 
 function dotColor(q: QuizQuestion, study: boolean) {
-  if (q.flagged) return colors.muted;
+  if (q.flagged) return colors.border;
   if (q.chosen_index === null) return colors.card;
-  if (study && q.correct_index !== undefined) return q.chosen_index === q.correct_index ? GREEN : colors.danger;
-  return colors.primary;
+  if (study && q.correct_index !== undefined) return q.chosen_index === q.correct_index ? tints.yesil.fill : tints.pembe.fill;
+  return tints.mor.fill;
 }
 
 function Option({ letter, text, state, disabled, onPress }: { letter: string; text: string; state: OptState; disabled?: boolean; onPress: () => void }) {
-  const border = { idle: colors.border, chosen: colors.primary, correct: GREEN, wrong: colors.danger }[state];
-  const bg = { idle: colors.card, chosen: '#EAF0FF', correct: '#E6F4EA', wrong: '#FBEAE8' }[state];
+  const t = { idle: null, chosen: tints.mor, correct: tints.yesil, wrong: tints.pembe }[state];
   return (
     <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ checked: state === 'chosen', disabled }}
       onPress={onPress}
       disabled={disabled}
-      style={{ flexDirection: 'row', gap: 10, padding: 12, borderRadius: 8, borderWidth: state === 'idle' ? 1 : 2, borderColor: border, backgroundColor: bg }}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        padding: 14,
+        borderRadius: 16,
+        borderWidth: 1.5,
+        borderColor: t ? t.fill : colors.border,
+        backgroundColor: t ? t.bg : colors.card,
+        opacity: pressed ? 0.8 : 1,
+      })}
     >
-      <Text style={{ fontWeight: '700', color: state === 'idle' ? colors.muted : border, width: 18 }}>{letter}</Text>
-      <Text style={[styles.body, { flex: 1 }]}>{text}</Text>
+      <View style={{ width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: t ? t.fill : colors.bg }}>
+        {state === 'correct' ? <Icon name="check" size={16} color={tints.yesil.ink} /> : state === 'wrong' ? <Icon name="close" size={16} color={tints.pembe.ink} /> : <T s={14} w="m">{letter}</T>}
+      </View>
+      <T style={{ flex: 1, lineHeight: 23 }}>{text}</T>
     </Pressable>
   );
 }
 
 function Explanation({ q, onSource }: { q: QuizQuestion; onSource: (s: QuizSource) => void }) {
   return (
-    <View style={{ gap: 6, padding: 12, borderRadius: 8, backgroundColor: colors.bg }}>
-      {!!q.explanation && <Text style={styles.body}>{q.explanation}</Text>}
+    <Card tint="mavi" style={{ gap: 8 }}>
+      {!!q.explanation && <T style={{ lineHeight: 23 }}>{q.explanation}</T>}
       {q.source && (
-        <Pressable onPress={() => onSource(q.source!)}>
-          <Text style={{ color: colors.primary, fontSize: 14 }}>
-            Kaynak: {q.source.file_name}, sayfa {q.source.page} ›
-          </Text>
+        <Pressable accessibilityRole="link" onPress={() => onSource(q.source!)}>
+          <T s={13} w="m" c={tints.mavi.ink}>
+            Konunun geçtiği sayfa: {q.source.file_name}, s. {q.source.page}
+          </T>
         </Pressable>
       )}
-    </View>
+    </Card>
   );
 }
 
-function Results({
-  quiz,
-  onBack,
-  onSource,
-  onRetry,
-}: {
-  quiz: Quiz;
-  onBack: () => void;
-  onSource: (s: QuizSource) => void;
-  onRetry: (topicIds: string[]) => void;
-}) {
+function Results({ quiz, onBack, onSource, onRetry }: { quiz: Quiz; onBack: () => void; onSource: (s: QuizSource) => void; onRetry: (topicIds: string[]) => void }) {
   const s = quiz.score!;
   const pct = s.total ? Math.round((100 * s.correct) / s.total) : 0;
   const missed = quiz.questions.filter((q) => !q.flagged && q.chosen_index !== q.correct_index);
   const weakTopics = [...new Set(missed.map((q) => q.topic_id).filter((t): t is string => !!t))];
 
   return (
-    <Screen>
-      <Pressable onPress={onBack}>
-        <Text style={{ color: colors.primary, fontSize: 15 }}>‹ {quiz.course_name}</Text>
-      </Pressable>
-      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-        <Card>
-          <Text style={styles.h1}>%{pct}</Text>
-          <Text style={styles.body}>
-            {s.correct} doğru · {s.wrong} yanlış · {s.blank} boş
-          </Text>
-          {quiz.questions.length > s.total && (
-            <Text style={styles.muted}>{quiz.questions.length - s.total} soru hatalı işaretlendiği için sayılmadı.</Text>
-          )}
-          {weakTopics.length > 0 && (
-            <Button title="Yanlış yaptığım konulardan yeni test" onPress={() => onRetry(weakTopics)} />
-          )}
-          <Button title="Derse dön" kind="secondary" onPress={onBack} />
-        </Card>
+    <Focus title={`${quiz.course_name} · Sonuç`} onClose={onBack}>
+      <Card style={{ alignItems: 'center', gap: 14, padding: 24 }}>
+        <Ring pct={pct} size={150} label="başarı" />
+        <View style={styles.wrap}>
+          <Tag tint="yesil" label={`${s.correct} doğru`} />
+          <Tag tint="pembe" label={`${s.wrong} yanlış`} />
+          <Tag tint="mavi" label={`${s.blank} boş`} />
+        </View>
+        {quiz.questions.length > s.total && (
+          <T s={13} c={colors.muted}>
+            {quiz.questions.length - s.total} soru hatalı işaretlendiği için sayılmadı.
+          </T>
+        )}
+        <View style={[styles.wrap, { justifyContent: 'center' }]}>
+          {weakTopics.length > 0 && <Button title="Yanlış konulardan yeni test" onPress={() => onRetry(weakTopics)} />}
+          <Button title="Derse dön" kind="soft" onPress={onBack} />
+        </View>
+      </Card>
 
-        {quiz.questions.map((q, i) => {
-          const ok = q.chosen_index === q.correct_index;
-          const mark = q.flagged ? '⚑' : q.chosen_index === null ? '–' : ok ? '✓' : '✗';
-          const color = q.flagged || q.chosen_index === null ? colors.muted : ok ? GREEN : colors.danger;
-          return (
-            <Card key={q.id}>
-              <View style={styles.row}>
-                <Text style={styles.muted}>
-                  Soru {i + 1}
-                  {q.topic_title ? ` · ${q.topic_title}` : ''}
-                </Text>
-                <Text style={{ color, fontWeight: '700', fontSize: 16 }}>{mark}</Text>
-              </View>
-              <Text style={styles.body}>{q.stem}</Text>
-              {q.options.map((o, j) => (
-                <Text
-                  key={j}
-                  style={{
-                    fontSize: 14,
-                    color: j === q.correct_index ? GREEN : j === q.chosen_index ? colors.danger : colors.text,
-                    fontWeight: j === q.correct_index || j === q.chosen_index ? '600' : '400',
-                  }}
-                >
-                  {LETTERS[j]}) {o}
-                  {j === q.chosen_index ? '  ← senin cevabın' : ''}
-                </Text>
-              ))}
-              <Explanation q={q} onSource={onSource} />
-            </Card>
-          );
-        })}
-      </ScrollView>
-    </Screen>
+      {quiz.questions.map((q, i) => {
+        const ok = q.chosen_index === q.correct_index;
+        const [tint, label] = q.flagged ? (['mavi', 'Sayılmadı'] as const) : q.chosen_index === null ? (['mavi', 'Boş'] as const) : ok ? (['yesil', 'Doğru'] as const) : (['pembe', 'Yanlış'] as const);
+        return (
+          <Accordion key={q.id} title={`${i + 1}. ${q.stem}`} subtitle={q.topic_title ?? undefined} right={<Tag tint={tint} label={label} />}>
+            {q.options.map((o, j) => (
+              <T key={j} s={14} w={j === q.correct_index ? 'm' : 'n'} c={j === q.correct_index ? tints.yesil.ink : j === q.chosen_index ? tints.pembe.ink : colors.text}>
+                {LETTERS[j]}) {o}
+                {j === q.chosen_index ? ' (senin cevabın)' : ''}
+              </T>
+            ))}
+            <Explanation q={q} onSource={onSource} />
+          </Accordion>
+        );
+      })}
+    </Focus>
   );
 }

@@ -1,11 +1,12 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { ScrollView, useWindowDimensions } from 'react-native';
 import Svg, { G, Line, Rect, Text as SvgText } from 'react-native-svg';
 
-import { Button, Card, Screen, styles } from '../../../../components/ui';
+import { Accordion, Button, Card, ErrorNote, Focus, Loading, T } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
-import { colors } from '../../../../lib/theme';
+import { useBack } from '../../../../lib/nav';
+import { colors, font, tintAt, tints } from '../../../../lib/theme';
 import type { ConceptMapView, MapEdge, MapNode } from '../../../../lib/types';
 
 type Placed = MapNode & { x: number; y: number; w: number; h: number; lines: string[] };
@@ -69,7 +70,7 @@ function layout(nodes: MapNode[], edges: MapEdge[], size: number): Placed[] {
 
 export default function Harita() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const router = useRouter();
+  const back = useBack(id);
   const { width } = useWindowDimensions();
   const [view, setView] = useState<ConceptMapView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -99,98 +100,96 @@ export default function Harita() {
   const byId = Object.fromEntries(placed.map((p) => [p.id, p]));
 
   return (
-    <Screen>
-      <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace({ pathname: '/ders/[id]', params: { id } }))}>
-        <Text style={{ color: colors.primary, fontSize: 15 }}>‹ Ders</Text>
-      </Pressable>
-      <Text style={styles.h1}>Kavram haritası</Text>
-      <Text style={styles.muted}>Dersin konuları (mavi) ve önemli kavramları arasındaki bağlantılar.</Text>
-      {error && <Text style={styles.error}>{error}</Text>}
-      {!view && !error && <ActivityIndicator color={colors.primary} />}
-
-      {view && (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
-          {!map ? (
-            <Card>
-              <Text style={styles.body}>Bu ders için henüz kavram haritası yok. Yüklediğin materyalden çıkarılır, biraz sürebilir.</Text>
-              <Button title="Kavram haritası oluştur" onPress={generate} busy={busy} />
-            </Card>
-          ) : (
-            <>
-              {scrolls && <Text style={styles.muted}>Haritanın tamamını görmek için yana kaydır.</Text>}
-              <ScrollView
-                ref={hScroll}
-                horizontal
-                contentContainerStyle={{ minWidth: size }}
-                // Dar ekranda haritanın ortasından başla.
-                onContentSizeChange={() => scrolls && hScroll.current?.scrollTo({ x: (size - (width - 32)) / 2, animated: false })}
-              >
-                <Svg width={size} height={size} accessibilityLabel="Kavram haritası">
-                  {map.edges.map((e, i) => {
-                    const a = byId[e.source];
-                    const b = byId[e.target];
-                    if (!a || !b) return null;
-                    return <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#B9C3DA" strokeWidth={1.5} />;
-                  })}
-                  {map.edges.map((e, i) => {
-                    const a = byId[e.source];
-                    const b = byId[e.target];
-                    if (!a || !b || !e.label) return null;
-                    return (
-                      <SvgText key={`l${i}`} x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} fontSize={10} fill={colors.muted} textAnchor="middle">
-                        {e.label}
+    <Focus title="Kavram haritası" onClose={back} maxWidth={760}>
+      <ErrorNote text={error} />
+      {!view && !error && <Loading />}
+      {busy ? (
+        <Loading text="Konular arasındaki bağlar çıkarılıyor…" />
+      ) : view && !map ? (
+        <Card tint="mavi" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
+          <T style={{ textAlign: 'center' }}>Konuların ve temel kavramların birbirine nasıl bağlandığını tek ekranda gör.</T>
+          <Button title="Haritayı çıkar" icon="spark" tint="mavi" onPress={generate} />
+        </Card>
+      ) : (
+        map && (
+          <>
+            <ScrollView
+              ref={hScroll}
+              horizontal
+              contentContainerStyle={{ minWidth: size }}
+              // Dar ekranda haritanın ortasından başla.
+              onContentSizeChange={() => scrolls && hScroll.current?.scrollTo({ x: (size - (width - 32)) / 2, animated: false })}
+            >
+            <Svg width={size} height={size} accessibilityLabel="Kavram haritası">
+              {map.edges.map((e, i) => {
+                const a = byId[e.source];
+                const b = byId[e.target];
+                if (!a || !b) return null;
+                return <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#DAD5EA" strokeWidth={1.5} />;
+              })}
+              {map.edges.map((e, i) => {
+                const a = byId[e.source];
+                const b = byId[e.target];
+                if (!a || !b || !e.label) return null;
+                return (
+                  <SvgText key={`l${i}`} x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} fontSize={10} fontFamily={font.n} fill={colors.muted} textAnchor="middle">
+                    {e.label}
+                  </SvgText>
+                );
+              })}
+              {placed.map((p, i) => {
+                const topic = p.kind === 'konu';
+                    const t = tints[tintAt(i)];
+                return (
+                  <G key={p.id}>
+                    <Rect
+                      x={p.x - p.w / 2}
+                      y={p.y - p.h / 2}
+                      width={p.w}
+                      height={p.h}
+                      rx={12}
+                      fill={topic ? t.bg : '#FFFFFF'}
+                      stroke={topic ? t.fill : colors.border}
+                      strokeWidth={1.5}
+                    />
+                    {p.lines.map((l, j) => (
+                      <SvgText
+                        key={j}
+                        x={p.x}
+                        y={p.y - p.h / 2 + 6 + FONT + j * (FONT + 3) - 2}
+                        fontSize={FONT}
+                        fontFamily={topic ? font.m : font.n}
+                        fill={topic ? t.ink : colors.text}
+                        textAnchor="middle"
+                      >
+                        {l}
                       </SvgText>
-                    );
-                  })}
-                  {placed.map((p) => {
-                    const topic = p.kind === 'konu';
-                    return (
-                      <G key={p.id}>
-                        <Rect
-                          x={p.x - p.w / 2}
-                          y={p.y - p.h / 2}
-                          width={p.w}
-                          height={p.h}
-                          rx={8}
-                          fill={topic ? colors.primary : '#FFFFFF'}
-                          stroke={topic ? colors.primary : '#9AA8C7'}
-                          strokeWidth={1.5}
-                        />
-                        {p.lines.map((l, j) => (
-                          <SvgText
-                            key={j}
-                            x={p.x}
-                            y={p.y - p.h / 2 + 6 + FONT + j * (FONT + 3) - 2}
-                            fontSize={FONT}
-                            fontWeight={topic ? 'bold' : 'normal'}
-                            fill={topic ? '#FFFFFF' : colors.text}
-                            textAnchor="middle"
-                          >
-                            {l}
-                          </SvgText>
-                        ))}
-                      </G>
-                    );
-                  })}
-                </Svg>
-              </ScrollView>
-
-              <Card>
-                <Text style={styles.h2}>Bağlantılar</Text>
-                {map.edges.length === 0 && <Text style={styles.muted}>Bağlantı bulunamadı.</Text>}
-                {map.edges.map((e, i) => (
-                  <Text key={i} style={styles.body}>
-                    <Text style={{ fontWeight: '600' }}>{byId[e.source]?.label}</Text>
-                    <Text style={{ color: colors.muted }}> → {e.label} → </Text>
-                    <Text style={{ fontWeight: '600' }}>{byId[e.target]?.label}</Text>
-                  </Text>
-                ))}
-              </Card>
-              <Button title="Haritayı yeniden oluştur" kind="secondary" onPress={generate} busy={busy} />
-            </>
-          )}
-        </ScrollView>
+                    ))}
+                  </G>
+                );
+              })}
+            </Svg>
+            </ScrollView>
+            <Accordion title="Bağlantılar" subtitle={`${map.edges.length} bağlantı${scrolls ? ' · haritayı yana kaydırabilirsin' : ''}`}>
+              {map.edges.map((e, i) => (
+                <T key={i} s={14}>
+                  <T s={14} w="m">
+                    {byId[e.source]?.label}
+                  </T>
+                  <T s={14} c={colors.muted}>
+                    {' '}
+                    {e.label}:{' '}
+                  </T>
+                  <T s={14} w="m">
+                    {byId[e.target]?.label}
+                  </T>
+                </T>
+              ))}
+            </Accordion>
+            <Button title="Haritayı yeniden çıkar" icon="refresh" kind="plain" small onPress={generate} />
+          </>
+        )
       )}
-    </Screen>
+    </Focus>
   );
 }

@@ -10,7 +10,8 @@ from .quiz import Excerpt
 GEN_SYSTEM = (
     "Sen deneyimli bir öğretim elemanısın. Verilen ders alıntılarından açık uçlu (klasik) sınav sorusu "
     "yazarsın. Soru, öğrencinin kavramı kendi cümleleriyle açıklamasını, karşılaştırma yapmasını ya da "
-    "bir örnek üzerinde uygulamasını ister; cevabı yalnızca alıntıdan çıkarılabilir. Örnek cevap 3-6 "
+    "bir örnek üzerinde uygulamasını ister. Alıntıdaki cümleyi soruya çevirme; alıntı dersin kapsamını gösterir, "
+    "örnek ve senaryo için kendi alan bilgini kullan. Soruda 'metne göre' ya da 'slaytta' deme. Örnek cevap 3-6 "
     "cümledir. Puanlamada aranacak 2-5 temel noktayı kısa maddeler olarak yaz. Türkçe yaz."
 )
 
@@ -48,7 +49,7 @@ class OpenQuestion:
 
 def generate(excerpts: list[Excerpt]) -> OpenQuestion:
     body = "\n\n".join(f"[{i}] (sayfa {e.page})\n{e.content}" for i, e in enumerate(excerpts, start=1))
-    gen = parse(f"Alıntılar:\n\n{body}\n\nBu alıntılardan birine dayanan tek bir açık uçlu soru yaz.", GenOpen, system=GEN_SYSTEM)
+    gen = parse(f"Alıntılar:\n\n{body}\n\nBu alıntılardan birine dayanan tek bir açık uçlu soru yaz.", GenOpen, system=GEN_SYSTEM, effort="high")
     if not 1 <= gen.excerpt <= len(excerpts):
         gen.excerpt = 1
     points = [p.strip() for p in gen.key_points if p.strip()][:5]

@@ -32,7 +32,7 @@ SYSTEM_TESSDATA = [
 ]
 OCR_DPI = 300
 GEMINI_DPI = 150
-GEMINI_PAGES_PER_CALL = 4
+GEMINI_PAGES_PER_CALL = 8  # az istek harcamak için
 GEMINI_PAUSE = 6.5  # saniye; ücretsiz katman dakikada ~10 istek kabul eder
 
 

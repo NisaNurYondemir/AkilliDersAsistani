@@ -7,6 +7,8 @@ type SessionState = {
   session: StoredSession | null;
   loading: boolean;
   signIn: (email: string, password: string, mode: 'giris' | 'kayit') => Promise<void>;
+  signInAsGuest: () => Promise<void>;
+  isGuest: boolean;
   signOut: () => void;
 };
 
@@ -14,6 +16,8 @@ const SessionContext = createContext<SessionState>({
   session: null,
   loading: true,
   signIn: async () => {},
+  signInAsGuest: async () => {},
+  isGuest: false,
   signOut: () => {},
 });
 
@@ -44,10 +48,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [apply],
   );
 
+  const signInAsGuest = useCallback(async () => apply(await api.guest()), [apply]);
+
   const signOut = useCallback(() => apply(null), [apply]);
 
+  const isGuest = !!session?.user.email.endsWith('@misafir.local');
+
   return (
-    <SessionContext.Provider value={{ session, loading, signIn, signOut }}>{children}</SessionContext.Provider>
+    <SessionContext.Provider value={{ session, loading, signIn, signInAsGuest, isGuest, signOut }}>{children}</SessionContext.Provider>
   );
 }
 

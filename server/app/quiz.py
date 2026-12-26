@@ -17,18 +17,47 @@ def option_count(exam_type: str) -> int:
 
 
 SYSTEM = (
-    "Sen deneyimli bir sınav hazırlayıcısısın. Verilen numaralı ders alıntılarından Türkçe, "
-    "çoktan seçmeli sorular yazarsın. Kurallar: her sorunun tek bir doğru cevabı olur ve bu cevap "
-    "YALNIZCA dayandığı alıntıdan çıkarılabilir; çeldiriciler makul ama açıkça yanlış olur; "
-    "\"hepsi\", \"hiçbiri\" gibi şıklar kullanma; şıkların başına harf yazma; soru kökü kısa ve net olur; "
-    "açıklama, doğru cevabın neden doğru olduğunu alıntıya dayanarak 1-2 cümlede söyler. "
-    "Soruları farklı alıntılara ve farklı alt konulara yay; aynı bilgiyi iki kez sorma."
+    "Sen alanında uzman, ölçme değerlendirme bilen deneyimli bir öğretim elemanısın. Verilen ders alıntılarının "
+    "KONUSUNU ölçen, Türkçe, çoktan seçmeli sınav soruları yazarsın.\n\n"
+    "Nasıl çalışırsın: Alıntılar sana dersin hangi konuları hangi derinlikte işlediğini gösterir. Önce alıntıdaki sınavda "
+    "sorulmaya değer kavramı, yöntemi ya da ilişkiyi belirle (concept). Sonra o kavramı anlayanla ezberleyeni ayıran bir "
+    "soru yaz. Alıntıdaki cümleyi soruya çevirme. Örnek, senaryo, sayı ve veri üretmek için kendi alan bilgini kullan; "
+    "ama soru dersin kapsamı içinde kalsın ve alıntıyla çelişmesin.\n\n"
+    "Soru türlerini karıştır (kind):\n"
+    "- uygulama: küçük bir senaryo, veri ya da örnek ver; kavramın orada nasıl işlediğini sor.\n"
+    "- karsilastirma: iki yöntem ya da kavram arasındaki farkın bir durumda doğurduğu sonucu sor.\n"
+    "- neden_sonuc: bir koşul değişirse ne olacağını ve nedenini sor.\n"
+    "- hesaplama: konu sayısal ise kısa bir hesap yaptır; sonucu iki kez kontrol et.\n"
+    "- hata_bulma: yaygın bir yanılgıyı ya da hatalı bir uygulamayı buldur.\n"
+    "- kavram: tanımın kendisini değil, ayırt edici özelliğini sor. En fazla beş soruda bir.\n\n"
+    "Kesinlikle yapma: cümleden kelime çıkarıp boşluk doldurtmak; \"X ne yapmıştır\", \"X kimdir\", \"aşağıdakilerden "
+    "hangisi metinde geçer\" gibi ezber soruları; \"metne göre\", \"alıntıya göre\", \"slaytta\" demek (öğrenci metni "
+    "görmüyor, soru tek başına anlaşılmalı); ders adı, hoca, kaynakça, tarih, sayfa düzeni gibi önemsiz ayrıntıları sormak; "
+    "\"hepsi\", \"hiçbiri\" şıkları; şıkların başına harf yazmak.\n\n"
+    "Şıklar: tek doğru cevap olsun. Çeldiriciler öğrencilerin gerçekten yaptığı hatalardan gelsin, aynı türde ve benzer "
+    "uzunlukta olsun; doğru şık uzunluğuyla ya da kesin ifadesiyle belli olmasın. Açıklama: doğru cevabın nedenini ve en "
+    "güçlü çeldiricinin neden yanlış olduğunu 2-3 cümlede anlat. Aynı kavramı iki kez sorma."
+)
+
+DIFFICULTY = {
+    "kolay": "Kolay düzeyde: temel kavramların anlaşıldığını yoklayan, tek adımda çözülen sorular.",
+    "orta": "Orta düzeyde: kavramı yeni bir duruma uygulamayı ya da iki kavramı ayırt etmeyi gerektiren sorular.",
+    "zor": "Zor düzeyde: birden çok adım, birden çok kavramın birlikte kullanımı ya da ince ayrım gerektiren sorular.",
+}
+
+# Alıntıya gönderme yapan ya da boşluk doldurtan sorular modelden gelse bile elenir.
+_BANNED = re.compile(
+    r"\b(metne|alıntıya|slayta|sunuma|kaynağa|materyale) göre\b|\b(metinde|alıntıda|slaytta|slaytlarda|sunumda|materyalde) "
+    r"(geçen|belirtilen|anlatılan|verilen|ifade)|_{2,}|\.{4,}|…{2,}|\bboşlu(k|ğ)\w* (uygun|doldur|getir|hangi)",
+    re.I,
 )
 
 
 class GenQuestion(BaseModel):
     excerpt: int = Field(description="Sorunun dayandığı alıntı numarası")
-    stem: str = Field(description="Soru kökü")
+    concept: str = Field(default="", description="Sorunun ölçtüğü kavram ve ne tür bir anlayışı yokladığı, bir cümle")
+    kind: str = Field(default="", description="uygulama, karsilastirma, neden_sonuc, hesaplama, hata_bulma ya da kavram")
+    stem: str = Field(description="Soru kökü; tek başına anlaşılır, gerekiyorsa senaryoyu içerir")
     options: list[str] = Field(description="Şıklar, harfsiz")
     correct_index: int = Field(description="Doğru şıkkın 0'dan başlayan sırası")
     explanation: str
@@ -77,12 +106,17 @@ def pick_excerpts(conn: psycopg.Connection, course_id: str, user_id: str, topic_
     return [Excerpt(str(r["id"]), str(r["topic_id"]) if r["topic_id"] else None, r["page"], r["content"]) for r in rows]
 
 
-def build_prompt(excerpts: list[Excerpt], count: int, n_options: int, exam_type: str) -> str:
-    style = "YKS (lise) sınavı tarzında" if exam_type == "yks" else "üniversite ara sınav / final tarzında"
+def build_prompt(
+    excerpts: list[Excerpt], count: int, n_options: int, exam_type: str, difficulty: str = "orta", avoid: list[str] | None = None
+) -> str:
+    style = "YKS (TYT/AYT) tarzında" if exam_type == "yks" else "üniversite ara sınav / final tarzında"
     body = "\n\n".join(f"[{i}] (sayfa {e.page})\n{e.content}" for i, e in enumerate(excerpts, start=1))
+    old = "\n".join(f"- {s}" for s in avoid or [])
     return (
         f"Alıntılar:\n\n{body}\n\n"
-        f"Bu alıntılardan {style} {count} soru yaz. Her soruda TAM OLARAK {n_options} şık olsun."
+        + (f"Öğrenciye daha önce sorulanlar (bunları ve çok benzerlerini sorma):\n{old}\n\n" if old else "")
+        + f"Bu konulardan {style} {count} soru yaz. {DIFFICULTY.get(difficulty, DIFFICULTY['orta'])} "
+        f"Soruları alıntılara olabildiğince eşit dağıt. Her soruda TAM OLARAK {n_options} şık olsun."
     )
 
 
@@ -103,7 +137,7 @@ def validate(gen: GenQuiz, excerpts: list[Excerpt], n_options: int, rng: random.
             continue
         if len(options) != n_options or len({o.lower() for o in options}) != n_options or not all(options):
             continue
-        if not 0 <= q.correct_index < n_options or not stem or stem.lower() in seen_stems:
+        if not 0 <= q.correct_index < n_options or not stem or stem.lower() in seen_stems or _BANNED.search(stem):
             continue
         seen_stems.add(stem.lower())
         # Doğru cevabın hep aynı yerde olmaması için şıkları karıştır.
@@ -115,9 +149,12 @@ def validate(gen: GenQuiz, excerpts: list[Excerpt], n_options: int, rng: random.
     return out
 
 
-def generate(excerpts: list[Excerpt], count: int, exam_type: str, rng: random.Random | None = None) -> list[QuizQuestion]:
+def generate(
+    excerpts: list[Excerpt], count: int, exam_type: str, rng: random.Random | None = None,
+    difficulty: str = "orta", avoid: list[str] | None = None,
+) -> list[QuizQuestion]:
     n_options = option_count(exam_type)
-    # Bazı sorular doğrulamadan geçemeyebilir; biraz fazla iste.
-    ask = count + max(2, count // 5)
-    gen = parse(build_prompt(excerpts, ask, n_options, exam_type), GenQuiz, system=SYSTEM, effort="medium")
+    # Bazı sorular denetimden geçemeyebilir; biraz fazla iste.
+    ask = count + max(2, count // 4)
+    gen = parse(build_prompt(excerpts, ask, n_options, exam_type, difficulty, avoid), GenQuiz, system=SYSTEM, effort="high")
     return validate(gen, excerpts, n_options, rng or random.Random())[:count]

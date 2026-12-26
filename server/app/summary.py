@@ -13,9 +13,14 @@ MAX_NODES = 24
 MAX_EDGES = 40
 
 SUMMARY_SYSTEM = (
-    "Sen öğrenciler için ders materyali özetleyen bir eğitim asistanısın. Yalnızca verilen sayfalardaki "
-    "bilgiyi kullan, dışarıdan bilgi ekleme. Türkçe, sade ve sınava hazırlığa uygun yaz. Her önemli "
-    "noktanın ve kavramın hangi sayfada geçtiğini belirt."
+    "Sen alanında uzman, konuyu öğrenciye sadeleştirerek anlatan bir öğretmensin. Verilen sayfalardan önce bunun hangi "
+    "ders olduğunu ve hangi konuların işlendiğini anla. Sonra sınava hazırlanan öğrenci için konu konu özet yaz.\n"
+    "Her konuda iki alan vardır ve karıştırılmaz:\n"
+    "- text: kaynağın bu konuda anlattığı. Cümleleri kopyalama; fikri, neden önemli olduğunu ve adımların mantığını kendi "
+    "sözlerinle açıkla.\n"
+    "- extra: kaynakta olmayan ama konuyu anlamayı kolaylaştıran kendi alan bilgin: somut bir örnek, benzetme, atlanmış ön "
+    "bilgi ya da sınavda sık yapılan hata. Kaynakla çelişme; emin olmadığın bilgiyi yazma, ekleyecek bir şey yoksa boş bırak.\n"
+    "key_points ve concepts yalnızca kaynağa dayanır ve doğru sayfa numarasını taşır. Türkçe ve sade yaz."
 )
 
 MAP_SYSTEM = (
@@ -37,8 +42,17 @@ class Concept(BaseModel):
     page: int
 
 
+class Section(BaseModel):
+    title: str = Field(description="Konu başlığı")
+    page: int = Field(description="Konunun başladığı sayfa")
+    text: str = Field(description="Kaynağa göre konu anlatımı, 3-6 cümle")
+    extra: str = Field(default="", description="Kaynakta olmayan genel bilgiyle ek açıklama, 1-3 cümle")
+
+
 class DocSummary(BaseModel):
-    summary: str = Field(description="Dosyanın 4-6 cümlelik özeti")
+    course: str = Field(default="", description="Kaynağın ait olduğu ders ve ana konusu, ör. 'Yapay Zeka: arama algoritmaları'")
+    summary: str = Field(description="Dosyanın 3-4 cümlelik genel özeti")
+    sections: list[Section] = Field(default=[], description="İşlenen konular, sayfa sırasıyla")
     key_points: list[KeyPoint] = Field(description="5-10 önemli nokta")
     concepts: list[Concept] = Field(description="5-12 temel kavram")
 
@@ -79,10 +93,10 @@ def summarize_document(conn: psycopg.Connection, doc_id: str, file_name: str, pa
         raise ValueError("Bu dosyada özetlenecek metin yok.")
     body = "\n\n".join(f"[Sayfa {r['page']}]\n{r['content']}" for r in _sample(rows, DOC_BUDGET))
     result = parse(
-        f"'{file_name}' dosyasının sayfaları:\n\n{body}\n\nBu dosyanın özetini, önemli noktalarını ve temel kavramlarını çıkar.",
+        f"'{file_name}' dosyasının sayfaları:\n\n{body}\n\nBu dosyanın konu konu özetini, önemli noktalarını ve temel kavramlarını çıkar.",
         DocSummary,
         system=SUMMARY_SYSTEM,
-        effort="medium",
+        effort="high",
     )
     valid = range(1, (page_count or 10_000) + 1)
     seen: set[str] = set()
@@ -93,7 +107,13 @@ def summarize_document(conn: psycopg.Connection, doc_id: str, file_name: str, pa
             seen.add(key)
             concepts.append({"name": c.name.strip(), "definition": c.definition.strip(), "page": c.page})
     return {
+        "course": result.course.strip(),
         "summary": result.summary.strip(),
+        "sections": [
+            {"title": s.title.strip(), "page": s.page, "text": s.text.strip(), "extra": s.extra.strip()}
+            for s in result.sections
+            if s.text.strip() and s.page in valid
+        ],
         "key_points": [{"text": k.text.strip(), "page": k.page} for k in result.key_points if k.text.strip() and k.page in valid][:12],
         "concepts": concepts[:15],
     }

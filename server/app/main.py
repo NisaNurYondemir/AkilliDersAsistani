@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .auth import User, get_current_user
@@ -20,17 +22,20 @@ from .llm import LLMError
 from .pages import render_page
 from . import flashcards as cards_mod
 from . import quiz as quiz_mod
-from .qa import Answer, answer
+from .qa import Answer, Turn, answer
 from .retrieval import search
-from .pg_store import PgStore
+from .pg_store import PgStore, read_file
 from .security import create_token, hash_password, verify_password
 from .topics import extract_topics
+from .usage import charge_ai
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+log = logging.getLogger(__name__)
+GUEST_DOMAIN = "misafir.local"
+GUEST_DAYS = 7
 
-# Docker'daki db/init dosyaları yalnızca ilk kurulumda çalışır. Sonraki sürümlerin değişiklikleri
-# tekrar çalıştırılabilir dosyalarda durur ve sunucu her açılışta onları uygular.
-MIGRATION_FILES = sorted((Path(__file__).resolve().parents[2] / "db" / "init").glob("00[2-9]_*.sql"))
+# İlk şema (001) boş veritabanında bir kez çalışır: bilgisayarda Docker, internette sunucu çalıştırır.
+# Sonraki sürümlerin değişiklikleri tekrar çalıştırılabilir dosyalarda durur ve her açılışta uygulanır.
+SCHEMA_FILE, *MIGRATION_FILES = sorted((Path(__file__).resolve().parents[2] / "db" / "init").glob("00[1-9]_*.sql"))
 
 
 @asynccontextmanager
@@ -38,9 +43,22 @@ async def lifespan(_: FastAPI):
     try:
         from .db import connect
 
+        with psycopg.connect(get_settings().database_url, autocommit=True) as conn:
+            if conn.execute("select to_regclass('public.users')").fetchone()[0] is None:
+                conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
         with connect() as conn:
             for f in MIGRATION_FILES:
                 conn.execute(f.read_text(encoding="utf-8"))
+            # Sunucu işlem sürerken kapandıysa dosya yarım kalmıştır; öğrenci tek dokunuşla yeniden başlatabilir.
+            conn.execute("delete from chunks c using documents d where d.id = c.document_id and d.status in ('yukleniyor', 'okunuyor', 'konular')")
+            conn.execute("delete from topics t where not exists (select 1 from chunks c where c.topic_id = t.id)")
+            conn.execute(
+                "update documents set status = 'hata', note = null, error = 'Sunucu yeniden başladığı için işlem yarım kaldı.' "
+                "where status in ('yukleniyor', 'okunuyor', 'konular')"
+            )
+            conn.execute(
+                "delete from users where email like %s and created_at < now() - %s * interval '1 day'", (f"%@{GUEST_DOMAIN}", GUEST_DAYS)
+            )
     except psycopg.OperationalError as e:
         print(f"Uyarı: veritabanına bağlanılamadı ({e}). Docker'daki veritabanı çalışıyor mu?")
     yield
@@ -74,8 +92,8 @@ class Credentials(BaseModel):
     password: str = Field(min_length=6, max_length=200)
 
 
-def _session(user_id: str, email: str, settings: Settings) -> dict:
-    token = create_token(user_id, email, settings.jwt_secret, settings.token_days)
+def _session(user_id: str, email: str, settings: Settings, days: int | None = None) -> dict:
+    token = create_token(user_id, email, settings.jwt_secret, days or settings.token_days)
     return {"token": token, "user": {"id": user_id, "email": email}}
 
 
@@ -101,6 +119,14 @@ def login(body: Credentials, conn: psycopg.Connection = Depends(get_conn), setti
     if row is None or not verify_password(body.password, row["password_hash"]):
         raise HTTPException(401, "E-posta veya şifre hatalı.")
     return _session(str(row["id"]), email, settings)
+
+
+@app.post("/auth/guest")
+def guest(conn: psycopg.Connection = Depends(get_conn), settings: Settings = Depends(get_settings)):
+    """Kayıt olmadan denemek için geçici hesap; şifresi yoktur, 7 gün sonra verileriyle silinir."""
+    email = f"misafir-{uuid.uuid4().hex[:12]}@{GUEST_DOMAIN}"
+    row = conn.execute("insert into users (email, password_hash) values (%s, '-') returning id", (email,)).fetchone()
+    return _session(str(row["id"]), email, settings, GUEST_DAYS)
 
 
 @app.get("/me")
@@ -152,11 +178,13 @@ def get_course(course_id: str, user: User = Depends(get_current_user), conn: psy
     course = _own_course(conn, course_id, user.id)
     documents = conn.execute(
         "select id, file_name, page_count, status, error, note, created_at from documents "
-        "where course_id = %s order by created_at desc",
+        "where course_id = %s order by created_at, id",
         (course_id,),
     ).fetchall()
     topics = conn.execute(
-        "select id, title, position from topics where course_id = %s order by position", (course_id,)
+        "select t.id, t.title, t.position, (select c.document_id from chunks c where c.topic_id = t.id limit 1) as document_id "
+        "from topics t where t.course_id = %s order by t.position",
+        (course_id,),
     ).fetchall()
     return {**course, "documents": documents, "topics": topics}
 
@@ -180,12 +208,14 @@ def upload_document(
     store: PgStore = Depends(get_store),
 ):
     _own_course(conn, course_id, user.id)
+    limit = settings.max_upload_mb * 1024 * 1024
     name = file.filename or "dosya"
     if not name.lower().endswith((".pdf", ".pptx")):
         raise HTTPException(400, "Yalnızca PDF ve PPTX dosyaları yüklenebilir.")
-    data = file.file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "Dosya 50 MB sınırını aşıyor.")
+    data = file.file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, f"Dosya {settings.max_upload_mb} MB sınırını aşıyor.")
+    charge_ai(conn, user.id)
 
     rel = f"{user.id}/{course_id}/{uuid.uuid4().hex[:8]}-{safe_name(name)}"
     path = settings.upload_dir / rel
@@ -197,12 +227,32 @@ def upload_document(
         "returning id, file_name, page_count, status, error, note, created_at",
         (course_id, user.id, name, rel),
     ).fetchone()
+    conn.execute("insert into files (document_id, data) values (%s, %s)", (row["id"], data))
     doc = DocumentRow(str(row["id"]), course_id, user.id, name, rel)
     background.add_task(process_document, doc, store, get_embedder(), extract_topics)
-    # Dosya işlendikten sonra yeni konular için flashcard'lar arka planda üretilir.
-    if cards_mod.start_job(course_id):
-        background.add_task(cards_mod.run_generation, settings.database_url, course_id, user.id, claimed=True)
     return row
+
+
+@app.post("/documents/{doc_id}/retry", status_code=202)
+def retry_document(
+    doc_id: str,
+    background: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    conn: psycopg.Connection = Depends(get_conn),
+    store: PgStore = Depends(get_store),
+):
+    """Hata veren dosyayı yeniden yüklemeden tekrar işler."""
+    row = conn.execute(
+        "update documents set status = 'yukleniyor', error = null, note = null where id::text = %s and user_id = %s and status = 'hata' "
+        "returning id, course_id, file_name, storage_path",
+        (doc_id, user.id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Yeniden denenecek dosya bulunamadı.")
+    charge_ai(conn, user.id)
+    doc = DocumentRow(str(row["id"]), str(row["course_id"]), user.id, row["file_name"], row["storage_path"])
+    background.add_task(process_document, doc, store, get_embedder(), extract_topics)
+    return {"started": True}
 
 
 # --- Kaynaklı soru cevap -------------------------------------------------
@@ -210,15 +260,20 @@ def upload_document(
 
 class Question(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
+    history: list[Turn] = Field(default=[], max_length=10)
 
 
 @app.post("/courses/{course_id}/ask", response_model=Answer)
 def ask(course_id: str, body: Question, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
-    _own_course(conn, course_id, user.id)
-    [vec] = get_embedder().embed([body.question.strip()])
-    hits = search(conn, course_id, user.id, vec, k=5)
+    course = _own_course(conn, course_id, user.id)
+    charge_ai(conn, user.id)
+    question = body.question.strip()
+    # "Peki bunun farkı ne?" gibi devam sorularında arama önceki soruyu da görsün.
+    text = f"{body.history[-1].question} {question}" if body.history else question
+    [vec] = get_embedder().embed([text])
+    hits = search(conn, course_id, user.id, text, vec)
     try:
-        return answer(body.question.strip(), hits)
+        return answer(question, hits, course["name"], body.history)
     except LLMError as e:
         raise HTTPException(503, str(e))
 
@@ -244,7 +299,10 @@ def document_page(
     ).fetchone()
     if doc is None:
         raise HTTPException(404, "Dosya bulunamadı.")
-    data = (settings.upload_dir / doc["storage_path"]).read_bytes()
+    try:
+        data = read_file(conn, settings.upload_dir, doc["storage_path"])
+    except FileNotFoundError:
+        raise HTTPException(404, "Dosyanın aslı bulunamadı. Dosyayı silip yeniden yükleyin.")
     ocr = conn.execute(
         "select coalesce(bool_or(ocr), false) as ocr from chunks where document_id = %s and page = %s", (doc_id, page)
     ).fetchone()["ocr"]
@@ -263,6 +321,7 @@ class NewQuiz(BaseModel):
     mode: Literal["sinav", "calisma"] = "calisma"
     topic_ids: list[str] | None = None
     focus_weak: bool = False  # Soruların yarısı zayıf konulardan gelir.
+    difficulty: Literal["kolay", "orta", "zor"] = "orta"
 
 
 class AnswerBody(BaseModel):
@@ -355,7 +414,7 @@ def create_quiz(course_id: str, body: NewQuiz, user: User = Depends(get_current_
             topic_ids = [str(uuid.UUID(t)) for t in body.topic_ids]
         except ValueError:
             raise HTTPException(400, "Geçersiz konu seçimi.")
-    n = min(body.count + 4, 24)
+    n = min(body.count + 6, 26)  # fazla alıntı: model en verimli kavramları seçebilsin
     if body.focus_weak:
         weak = [t["id"] for t in _topic_progress(conn, course_id, user.id) if t["level"] == "zayif"]
         if topic_ids:
@@ -370,8 +429,15 @@ def create_quiz(course_id: str, body: NewQuiz, user: User = Depends(get_current_
         excerpts = quiz_mod.pick_excerpts(conn, course_id, user.id, topic_ids, n)
     if not excerpts:
         raise HTTPException(400, "Soru üretecek içerik yok. Önce bu derse PDF veya slayt yükleyin ve işlenmesini bekleyin.")
+    asked = conn.execute(
+        "select q.stem from questions q join quizzes z on z.id = q.quiz_id where z.course_id = %s order by z.created_at desc limit 30",
+        (course_id,),
+    ).fetchall()
+    charge_ai(conn, user.id)
     try:
-        questions = quiz_mod.generate(excerpts, body.count, course["exam_type"])
+        questions = quiz_mod.generate(
+            excerpts, body.count, course["exam_type"], difficulty=body.difficulty, avoid=[r["stem"][:160] for r in asked]
+        )
     except LLMError as e:
         raise HTTPException(503, str(e))
     if not questions:
@@ -536,6 +602,11 @@ def generate_flashcards(
         return {"started": False, "message": "Tüm konuların kartları hazır."}
     if not cards_mod.start_job(course_id):
         return {"started": False, "message": "Kartlar zaten hazırlanıyor."}
+    try:
+        charge_ai(conn, user.id)
+    except HTTPException:
+        cards_mod.cancel_job(course_id)
+        raise
     background.add_task(cards_mod.run_generation, settings.database_url, course_id, user.id, claimed=True)
     return {"started": True}
 
@@ -661,3 +732,21 @@ def delete_course(
 from .routes2 import router as _router2  # noqa: E402  (yardımcılar yukarıda tanımlandıktan sonra)
 
 app.include_router(_router2)
+
+
+# --- Web uygulaması --------------------------------------------------------
+# app/dist varsa tek adresten hem uygulama hem API yayınlanır.
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def web(path: str, settings: Settings = Depends(get_settings)):
+    root = settings.web_dir.resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        raise HTTPException(404, "Bulunamadı.")
+    target = (root / path).resolve()
+    if path and target.is_relative_to(root) and target.is_file():
+        # Adında özet (hash) olan dosyalar değişmez; tarayıcı saklayabilir.
+        cache = "public, max-age=31536000, immutable" if path.startswith(("_expo/", "assets/")) else "no-cache"
+        return FileResponse(target, headers={"Cache-Control": cache})
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})

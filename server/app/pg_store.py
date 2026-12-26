@@ -8,7 +8,22 @@ from pathlib import Path
 import numpy as np
 
 from .db import connect
+from .embeddings import model_name
 from .ingest import DocumentRow
+
+
+def read_file(conn, upload_dir: Path, storage_path: str) -> bytes:
+    """Dosyayı diskten, disk silinmişse (ücretsiz barındırma yeniden başlayınca silinir) veritabanından okur."""
+    path = upload_dir / storage_path
+    if not path.exists():
+        row = conn.execute(
+            "select f.data from files f join documents d on d.id = f.document_id where d.storage_path = %s", (storage_path,)
+        ).fetchone()
+        if row is None:
+            raise FileNotFoundError(storage_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(row["data"])
+    return path.read_bytes()
 
 
 class PgStore:
@@ -17,7 +32,8 @@ class PgStore:
         self.upload_dir = upload_dir
 
     def download(self, storage_path: str) -> bytes:
-        return (self.upload_dir / storage_path).read_bytes()
+        with connect(self.url) as c:
+            return read_file(c, self.upload_dir, storage_path)
 
     def set_status(self, doc_id, status, error=None, page_count=None, note=None):
         with connect(self.url) as c:
@@ -45,7 +61,15 @@ class PgStore:
     def insert_chunks(self, rows: list[dict]) -> None:
         with connect(self.url) as c, c.cursor() as cur:
             cur.executemany(
-                "insert into chunks (document_id, course_id, user_id, topic_id, page, content, ocr, embedding) "
-                "values (%(document_id)s, %(course_id)s, %(user_id)s, %(topic_id)s, %(page)s, %(content)s, %(ocr)s, %(embedding)s)",
-                [{"ocr": False, **r, "embedding": np.asarray(r["embedding"], dtype=np.float32)} for r in rows],
+                "insert into chunks (document_id, course_id, user_id, topic_id, page, content, ocr, embedding, embed_model) "
+                "values (%(document_id)s, %(course_id)s, %(user_id)s, %(topic_id)s, %(page)s, %(content)s, %(ocr)s, %(embedding)s, %(model)s)",
+                [
+                    {
+                        "ocr": False,
+                        **r,
+                        "embedding": None if r["embedding"] is None else np.asarray(r["embedding"], dtype=np.float32),
+                        "model": model_name(),
+                    }
+                    for r in rows
+                ],
             )

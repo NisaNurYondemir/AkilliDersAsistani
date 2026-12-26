@@ -1,15 +1,15 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { Image, View, useWindowDimensions } from 'react-native';
 
-import { Button, Card, Screen, styles } from '../../../components/ui';
+import { Card, ErrorNote, Focus, IconButton, Loading, T, styles } from '../../../components/ui';
 import { api } from '../../../lib/api';
+import { useBack } from '../../../lib/nav';
 import { colors } from '../../../lib/theme';
 import type { PageView } from '../../../lib/types';
 
 export default function Kaynak() {
   const params = useLocalSearchParams<{ docId: string; page: string; quote?: string }>();
-  const router = useRouter();
   const { width } = useWindowDimensions();
   const [page, setPage] = useState(Number(params.page) || 1);
   const [view, setView] = useState<PageView | null>(null);
@@ -33,57 +33,56 @@ export default function Kaynak() {
     load();
   }, [load]);
 
-  const imgWidth = Math.min(width - 32, 720);
+  const back = useBack(view?.course_id);
+  const imgWidth = Math.min(width - 32, 760);
 
   return (
-    <Screen>
-      <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/derslerim'))}>
-        <Text style={{ color: colors.primary, fontSize: 15 }}>‹ Geri</Text>
-      </Pressable>
-      <Text style={styles.h2} numberOfLines={1}>
-        {view?.file_name ?? ''}
-      </Text>
-      <View style={styles.row}>
-        <View style={{ width: 110 }}>
-          <Button title="‹ Önceki" kind="secondary" onPress={() => setPage(page - 1)} disabled={page <= 1} />
+    <Focus
+      title={view?.file_name ?? 'Kaynak'}
+      onClose={back}
+      maxWidth={760}
+      right={
+        <View style={[styles.row, { gap: 6 }]}>
+          <IconButton icon="back" label="Önceki sayfa" onPress={() => setPage(page - 1)} disabled={page <= 1} />
+          <T s={14} w="m" style={{ minWidth: 44, textAlign: 'center' }}>
+            {page}
+            {view ? `/${view.page_count}` : ''}
+          </T>
+          <IconButton icon="next" label="Sonraki sayfa" onPress={() => setPage(page + 1)} disabled={!view || page >= view.page_count} />
         </View>
-        <Text style={styles.body}>
-          Sayfa {page}
-          {view ? ` / ${view.page_count}` : ''}
-        </Text>
-        <View style={{ width: 110 }}>
-          <Button title="Sonraki ›" kind="secondary" onPress={() => setPage(page + 1)} disabled={!view || page >= view.page_count} />
-        </View>
-      </View>
-
-      {error && <Text style={styles.error}>{error}</Text>}
-      {!view && !error && <ActivityIndicator style={{ marginTop: 24 }} />}
-
+      }
+    >
+      <ErrorNote text={error} />
+      {!view && !error && <Loading />}
       {view && (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
+        <>
           {quote && (
-            <Card style={{ backgroundColor: '#FFF8D6', borderColor: '#F0DB7A' }}>
-              <Text style={styles.muted}>Cevapta kullanılan kısım{view.highlighted ? ' (sayfada sarıyla işaretli)' : ''}</Text>
-              <Text style={styles.body}>"{quote}"</Text>
-            </Card>
+            <View style={{ backgroundColor: '#FFFBE6', borderRadius: 14, padding: 12 }}>
+              <T s={13} c={colors.muted}>
+                Cevapta kullanılan kısım{view.highlighted ? ' (sayfada işaretli)' : ''}
+              </T>
+              <T>“{quote}”</T>
+            </View>
           )}
           {view.ocr && (
-            <Text style={styles.muted}>Bu sayfa taranmış; metni otomatik okundu (OCR), küçük okuma hataları olabilir.</Text>
+            <T s={13} c={colors.muted}>
+              Bu sayfa taranmış; metni otomatik okundu, küçük okuma hataları olabilir.
+            </T>
           )}
           {view.image ? (
             <Image
               source={{ uri: view.image }}
-              style={{ width: imgWidth, height: imgWidth * ratio, alignSelf: 'center', borderWidth: 1, borderColor: colors.border }}
+              style={{ width: imgWidth, height: imgWidth * ratio, alignSelf: 'center', borderRadius: 12, borderWidth: 1, borderColor: colors.border }}
               resizeMode="contain"
               accessibilityLabel={`${view.file_name} sayfa ${view.page}`}
             />
           ) : (
             <Card>
-              <Text style={styles.body}>{view.text || 'Bu sayfada metin yok.'}</Text>
+              <T style={{ lineHeight: 24 }}>{view.text || 'Bu sayfada metin yok.'}</T>
             </Card>
           )}
-        </ScrollView>
+        </>
       )}
-    </Screen>
+    </Focus>
   );
 }

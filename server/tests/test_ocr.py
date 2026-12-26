@@ -1,4 +1,3 @@
-import pytest
 
 from app import ocr
 from app.config import get_settings

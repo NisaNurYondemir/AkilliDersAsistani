@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from app.config import get_settings
-from app.db import connect
 
 SCHEMAS = sorted((Path(__file__).resolve().parents[2] / "db" / "init").glob("*.sql"))
 TEST_DB = os.environ.get("TEST_DATABASE_URL")
@@ -45,3 +44,16 @@ def no_real_flashcards(monkeypatch):
 
     monkeypatch.setattr(flashcards, "generate_cards", lambda groups: [])
     monkeypatch.setattr(flashcards, "BATCH_PAUSE", 0)
+
+
+def run_job(client, h, course_id, kind, **params):
+    """Arka plan işini başlatır; TestClient arka plan görevlerini yanıttan önce bitirdiği için sonucunu döner."""
+    r = client.post(f"/courses/{course_id}/jobs", json={"kind": kind, "params": params}, headers=h)
+    assert r.status_code == 202, r.text
+    return next(j for j in client.get("/jobs", headers=h).json()["jobs"] if j["id"] == r.json()["id"])
+
+
+def make_quiz(client, h, course_id, **params):
+    job = run_job(client, h, course_id, "test", **params)
+    assert job["status"] == "hazir", job["error"]
+    return client.get(f"/quizzes/{job['result']['quiz_id']}", headers=h).json()

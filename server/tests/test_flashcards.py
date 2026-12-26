@@ -4,6 +4,7 @@ from app.flashcards import GenCard, GenCards, NewCard, TopicGroup, build_prompt,
 from app.main import level
 from app.quiz import Excerpt
 
+from .conftest import make_quiz, run_job
 from .test_qa import _setup_course
 from .test_quiz import _correct, _fake_generate
 
@@ -38,7 +39,7 @@ def _fake_cards(groups):
 def _with_cards(client, monkeypatch):
     monkeypatch.setattr(flashcards, "generate_cards", _fake_cards)
     h, course = _setup_course(client, monkeypatch)
-    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
+    run_job(client, h, course['id'], "kart")
     return h, course
 
 
@@ -50,7 +51,7 @@ def test_cards_generated_on_demand_with_source(client, monkeypatch):
     due = client.get(f"/courses/{course['id']}/flashcards/due", headers=h).json()
     assert due[0]["topic_title"] == "Arama" and due[0]["source"]["file_name"] == "Hafta3.pdf"
     # Kartı olan konu için tekrar üretilmez
-    assert client.post(f"/courses/{course['id']}/flashcards/generate", headers=h).json()["started"] is False
+    assert run_job(client, h, course["id"], "kart")["result"] == {"added": 0}
 
 
 def test_generate_endpoint_and_llm_error(client, monkeypatch):
@@ -62,11 +63,11 @@ def test_generate_endpoint_and_llm_error(client, monkeypatch):
         raise LLMError("Kota doldu")
 
     monkeypatch.setattr(flashcards, "generate_cards", boom)
-    assert client.post(f"/courses/{course['id']}/flashcards/generate", headers=h).json()["started"] is True
+    assert run_job(client, h, course["id"], "kart")["error"] == "Kota doldu"
     assert client.get(f"/courses/{course['id']}/progress", headers=h).json()["cards"]["error"] == "Kota doldu"
 
     monkeypatch.setattr(flashcards, "generate_cards", _fake_cards)
-    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
+    run_job(client, h, course['id'], "kart")
     cards = client.get(f"/courses/{course['id']}/progress", headers=h).json()["cards"]
     assert cards["total"] == 2 and cards["error"] is None
 
@@ -94,7 +95,7 @@ def test_wrong_answer_marks_topic_weak_and_brings_cards_back(client, monkeypatch
     assert client.get(f"/courses/{course['id']}/flashcards/due", headers=h).json() == []
 
     monkeypatch.setattr(quiz, "generate", _fake_generate)
-    z = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "mode": "calisma"}, headers=h).json()
+    z = make_quiz(client, h, course['id'], count=5, mode="calisma")
     for q in z["questions"]:
         client.post(f"/quizzes/{z['id']}/questions/{q['id']}/answer", json={"chosen_index": (_correct(q) + 1) % 4}, headers=h)
 
@@ -113,15 +114,15 @@ def test_wrong_answer_marks_topic_weak_and_brings_cards_back(client, monkeypatch
         return _fake_generate(excerpts, count, exam_type)
 
     monkeypatch.setattr(quiz, "generate", gen)
-    r = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "focus_weak": True}, headers=h)
-    assert r.status_code == 201 and seen["n"] >= 1
+    with connect(db_url) as c:
+        c.execute("delete from question_bank")
+    assert len(make_quiz(client, h, course["id"], count=5, focus_weak=True)["questions"]) == 5 and seen["n"] >= 1
 
 
 def test_focus_weak_without_weak_topics(client, monkeypatch):
     monkeypatch.setattr(quiz, "generate", _fake_generate)
     h, course = _setup_course(client, monkeypatch)
-    r = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "focus_weak": True}, headers=h)
-    assert r.status_code == 400 and "zayıf" in r.json()["detail"]
+    assert "zayıf" in run_job(client, h, course["id"], "test", count=5, focus_weak=True)["error"]
 
 
 def test_sinav_finish_brings_cards_forward(client, monkeypatch, db_url):
@@ -129,7 +130,7 @@ def test_sinav_finish_brings_cards_forward(client, monkeypatch, db_url):
     with connect(db_url) as c:
         c.execute("update flashcards set due_at = now() + interval '30 days'")
     monkeypatch.setattr(quiz, "generate", _fake_generate)
-    z = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "mode": "sinav"}, headers=h).json()
+    z = make_quiz(client, h, course['id'], count=5, mode="sinav")
     q = z["questions"][0]
     client.post(f"/quizzes/{z['id']}/questions/{q['id']}/answer", json={"chosen_index": (_correct(q) + 1) % 4}, headers=h)
     with connect(db_url) as c:

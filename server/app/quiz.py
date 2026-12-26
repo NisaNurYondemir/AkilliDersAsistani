@@ -36,13 +36,15 @@ SYSTEM = (
     "\"hepsi\", \"hiçbiri\" şıkları; şıkların başına harf yazmak.\n\n"
     "Şıklar: tek doğru cevap olsun. Çeldiriciler öğrencilerin gerçekten yaptığı hatalardan gelsin, aynı türde ve benzer "
     "uzunlukta olsun; doğru şık uzunluğuyla ya da kesin ifadesiyle belli olmasın. Açıklama: doğru cevabın nedenini ve en "
-    "güçlü çeldiricinin neden yanlış olduğunu 2-3 cümlede anlat. Aynı kavramı iki kez sorma."
+    "güçlü çeldiricinin neden yanlış olduğunu 2-3 cümlede anlat. Aynı kavramı iki kez sorma. İpucu (hint): "
+    "doğru şıkkı söylemeden hangi özelliğe ya da adıma bakılacağını bir cümleyle hatırlat."
 )
 
 DIFFICULTY = {
     "kolay": "Kolay düzeyde: temel kavramların anlaşıldığını yoklayan, tek adımda çözülen sorular.",
     "orta": "Orta düzeyde: kavramı yeni bir duruma uygulamayı ya da iki kavramı ayırt etmeyi gerektiren sorular.",
     "zor": "Zor düzeyde: birden çok adım, birden çok kavramın birlikte kullanımı ya da ince ayrım gerektiren sorular.",
+    "karisik": "Soruların üçte biri kolay, üçte biri orta, üçte biri zor olsun; her sorunun difficulty alanını doğru doldur.",
 }
 
 # Alıntıya gönderme yapan ya da boşluk doldurtan sorular modelden gelse bile elenir.
@@ -61,6 +63,8 @@ class GenQuestion(BaseModel):
     options: list[str] = Field(description="Şıklar, harfsiz")
     correct_index: int = Field(description="Doğru şıkkın 0'dan başlayan sırası")
     explanation: str
+    hint: str = Field(default="", description="Cevabı ele vermeden düşünmeye yön veren bir cümlelik ipucu")
+    difficulty: str = Field(default="orta", description="kolay, orta ya da zor")
 
 
 class GenQuiz(BaseModel):
@@ -83,6 +87,8 @@ class QuizQuestion:
     options: list[str]
     correct_index: int
     explanation: str
+    hint: str = ""
+    difficulty: str = "orta"
 
 
 def pick_excerpts(conn: psycopg.Connection, course_id: str, user_id: str, topic_ids: list[str] | None, n: int) -> list[Excerpt]:
@@ -106,18 +112,20 @@ def pick_excerpts(conn: psycopg.Connection, course_id: str, user_id: str, topic_
     return [Excerpt(str(r["id"]), str(r["topic_id"]) if r["topic_id"] else None, r["page"], r["content"]) for r in rows]
 
 
-def build_prompt(
-    excerpts: list[Excerpt], count: int, n_options: int, exam_type: str, difficulty: str = "orta", avoid: list[str] | None = None
-) -> str:
+def ask_text(count: int, exam_type: str, difficulty: str, avoid: list[str] | None = None) -> str:
+    """Soru isteğinin alıntılardan bağımsız kısmı (günlük not isteği de bunu kullanır)."""
     style = "YKS (TYT/AYT) tarzında" if exam_type == "yks" else "üniversite ara sınav / final tarzında"
-    body = "\n\n".join(f"[{i}] (sayfa {e.page})\n{e.content}" for i, e in enumerate(excerpts, start=1))
     old = "\n".join(f"- {s}" for s in avoid or [])
     return (
-        f"Alıntılar:\n\n{body}\n\n"
-        + (f"Öğrenciye daha önce sorulanlar (bunları ve çok benzerlerini sorma):\n{old}\n\n" if old else "")
+        (f"Öğrenciye daha önce sorulanlar (bunları ve çok benzerlerini sorma):\n{old}\n\n" if old else "")
         + f"Bu konulardan {style} {count} soru yaz. {DIFFICULTY.get(difficulty, DIFFICULTY['orta'])} "
-        f"Soruları alıntılara olabildiğince eşit dağıt. Her soruda TAM OLARAK {n_options} şık olsun."
+        f"Soruları alıntılara olabildiğince eşit dağıt. Her soruda TAM OLARAK {option_count(exam_type)} şık olsun."
     )
+
+
+def build_prompt(excerpts: list[Excerpt], count: int, exam_type: str, difficulty: str = "orta", avoid: list[str] | None = None) -> str:
+    body = "\n\n".join(f"[{i}] (sayfa {e.page})\n{e.content}" for i, e in enumerate(excerpts, start=1))
+    return f"Alıntılar:\n\n{body}\n\n" + ask_text(count, exam_type, difficulty, avoid)
 
 
 _LETTER = re.compile(r"^\s*[A-Ea-e]\s*[\)\.:-]\s+")
@@ -145,7 +153,16 @@ def validate(gen: GenQuiz, excerpts: list[Excerpt], n_options: int, rng: random.
         rng.shuffle(order)
         shuffled = [options[i] for i in order]
         e = excerpts[q.excerpt - 1]
-        out.append(QuizQuestion(e.chunk_id, e.topic_id, stem, shuffled, order.index(q.correct_index), q.explanation.strip()))
+        out.append(QuizQuestion(e.chunk_id, e.topic_id, stem, shuffled, order.index(q.correct_index), q.explanation.strip(),
+                                q.hint.strip(), q.difficulty if q.difficulty in ("kolay", "orta", "zor") else "orta"))
+    return out
+
+
+def check(questions: list[GenQuestion], excerpts: list[Excerpt], exam_type: str, difficulty: str, rng: random.Random | None = None) -> list[QuizQuestion]:
+    out = validate(GenQuiz(questions=questions), excerpts, option_count(exam_type), rng or random.Random())
+    if difficulty in ("kolay", "orta", "zor"):
+        for q in out:
+            q.difficulty = difficulty
     return out
 
 
@@ -153,8 +170,5 @@ def generate(
     excerpts: list[Excerpt], count: int, exam_type: str, rng: random.Random | None = None,
     difficulty: str = "orta", avoid: list[str] | None = None,
 ) -> list[QuizQuestion]:
-    n_options = option_count(exam_type)
-    # Bazı sorular denetimden geçemeyebilir; biraz fazla iste.
-    ask = count + max(2, count // 4)
-    gen = parse(build_prompt(excerpts, ask, n_options, exam_type, difficulty, avoid), GenQuiz, system=SYSTEM, effort="high")
-    return validate(gen, excerpts, n_options, rng or random.Random())[:count]
+    gen = parse(build_prompt(excerpts, count, exam_type, difficulty, avoid), GenQuiz, system=SYSTEM, effort="high")
+    return check(gen.questions, excerpts, exam_type, difficulty, rng)

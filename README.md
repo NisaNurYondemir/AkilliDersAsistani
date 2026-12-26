@@ -8,14 +8,16 @@ Ders PDF'lerini ve slaytlarını yükleyip sorulara kaynak sayfasıyla cevap ala
 
 - **Soru sor:** önce derse yüklenen PDF ve slaytlardan cevap verir, dosya adı ve sayfasını gösterir; tıklanınca sayfa, alıntı işaretli açılır. Kaynakta olmayan sorular da sorulabilir; bu cevaplar "Genel bilgi, kaynağında yok" etiketiyle ayrı renkte görünür.
 - **Taranmış PDF okuma (OCR):** metni seçilemeyen sayfalar otomatik okunur.
-- **Çoktan seçmeli test:** ezber yerine uygulama, karşılaştırma ve neden-sonuç soruları; üniversite için 4, YKS için 5 şık; kolay, orta, zor; sınav ve çalışma modu. Konular kaynak kaynak ya da "Hepsini seç" ile seçilir.
+- **Çoktan seçmeli test:** ezber yerine uygulama, karşılaştırma ve neden-sonuç soruları; üniversite için 4, YKS için 5 şık; kolay, orta, zor ya da kolaydan zora karışık; ipucu; sınav ve çalışma modu. Konular kaynak kaynak ya da "Hepsini seç" ile seçilir.
 - **Yanlış konu takibi:** her konunun başarısı ölçülür, zayıf konulardan yeni test üretilir.
-- **Flashcard ve aralıklı tekrar:** kartlar 1, 3 ve 7 gün sonra tekrar gelir; internet yokken de çalışır.
+- **Flashcard ve aralıklı tekrar:** kartlar seçilen bir ya da birkaç kaynaktan üretilir, 1, 3 ve 7 gün sonra tekrar gelir; internet yokken de çalışır.
 - **Açık uçlu sorular:** öğrencinin yazdığı cevap 100 üzerinden puanlanır, eksikler ve örnek cevap gösterilir.
-- **Konu özetleri ve kavram haritası:** dersi ve konularını tanıyıp konu konu özet çıkarır; kaynakta olmayan ek açıklamalar ayrı gösterilir.
-- **Düzenlenebilir çalışma planı:** toplam gün, tekrar günleri ve konuların kaç günde biteceği öğrenciye sorulur (ör. 10 gün çalışma ve test, 4 gün tekrar). Konu başka güne taşınabilir, gün türü değiştirilebilir, plan kaydırılabilir.
+- **Konu özetleri:** bir ya da birkaç kaynaktan tek özet; kısa, orta ya da uzun. Kaynakta olmayan ek açıklamalar ayrı gösterilir.
+- **Kavram haritası:** konular ana başlıklarda toplanır; başlık açılır, konuya dokununca bağlantıları görünür.
+- **Günlük akışlı çalışma planı:** her gün çalışma notu (uzunluğu seçilir), "Okudum" deyince günün testi, sonraki günün başında yanlış yapılan ve ipucu alınan konuların tekrarı. Çalışılmayan günün konuları kalan günlere dağıtılır ve haber verilir; önden de ilerlenebilir. Günler, konular ve gün sayıları elle değiştirilebilir.
 - **İlerleme paneli:** günlük çalışma serisi, haftalık karşılaştırma, konu başarı çubukları.
-- **Tekrar hatırlatması:** telefonda seçilen saatte bildirim.
+- **Günlük bildirim:** öğrencinin seçtiği saatte tarayıcıya ya da telefona gelir; takvime de eklenebilir.
+- **Arka planda hazırlama:** test, özet, kart, harita ve günlük not hazırlanırken başka bir şeyle çalışılır; bitince haber verilir.
 - **Misafir girişi:** bağlantıyı açan herkes kayıt olmadan deneyebilir.
 
 ## Kullanılan teknolojiler
@@ -53,9 +55,9 @@ Uygulama yalnızca sunucuyla konuşur. Dosyalar sunucuda saklanır, metin sayfa 
 | --- | --- |
 | ![Çalışma planı](docs/ekran-goruntuleri/plan.png) | ![Test](docs/ekran-goruntuleri/test.png) |
 
-| Konu seçimi | Konu özeti |
+| Günün çalışma notu | Kavram haritası |
 | --- | --- |
-| ![Konu seçimi](docs/ekran-goruntuleri/konu-secimi.png) | ![Konu özeti](docs/ekran-goruntuleri/ozet.png) |
+| ![Günün çalışma notu](docs/ekran-goruntuleri/gunluk-not.png) | ![Kavram haritası](docs/ekran-goruntuleri/harita.png) |
 
 Görüntülerdeki yapay zeka metinleri örnek içeriktir.
 
@@ -103,7 +105,8 @@ Sunucu ve web uygulaması tek adresten yayınlanır; bağlantıyı açan herkes 
 
 Bilinmesi gerekenler:
 - Ücretsiz sunucu 15 dakika kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürer.
-- Gemini kotası herkes için ortaktır. Güncel sınırlar [AI Studio](https://aistudio.google.com/rate-limit) sayfasındadır. Bir kişi günde en çok 25 yapay zeka isteği yapabilir (`DAILY_AI_LIMIT`).
+- Gemini kotası herkes için ortaktır. Güncel sınırlar [AI Studio](https://aistudio.google.com/rate-limit) sayfasındadır. Bir kişi günde en çok 100 hazırlama isteği yapabilir (`DAILY_AI_LIMIT`) ve 100 soru sorabilir (`DAILY_CHAT_LIMIT`).
+- Günlük bildirimi sunucu gönderir; uyuyorsa bildirim, sunucu uyandığında (en çok 3 saat gecikmeyle) gider. Tam saatinde gelmesi için [cron-job.org](https://cron-job.org) gibi ücretsiz bir hizmette `https://....onrender.com/health` adresine her saat başı istek kurulabilir. iPhone'da bildirim için site önce Ana Ekrana eklenmelidir.
 - Ücretsiz katmana gönderilen içerik Google tarafından ürünlerini geliştirmek için kullanılabilir; kişisel belge yüklemeyin.
 - Yayında dosya sınırı 20 MB'dir ve taranmış sayfaları Gemini okur.
 
@@ -113,18 +116,19 @@ Bilinmesi gerekenler:
 2. Sunucu dosyayı diske kaydeder ve arka planda işler: metni sayfa sayfa çıkarır, dil modeliyle konu başlıklarını bulur, metni parçalara böler, her parçayı vektöre çevirip sayfa numarası ve konusuyla PostgreSQL'e (pgvector) kaydeder.
 3. Uygulama dosyanın durumunu (okunuyor, konular çıkarılıyor, hazır) birkaç saniyede bir yeniler.
 4. **Soru sor:** vektör ve kelime aramasıyla en ilgili 8 parça bulunur. Dil modeli cevabı "kaynaktan" ve "genel bilgi" bölümlerine ayırır; sunucu, geçerli kaynağı olmayan her bölümü genel bilgi sayar ve alıntının gerçekten geçtiği sayfayı gösterir.
-5. **Test çöz:** seçilen konulardan (seçilmezse tüm konulara dengeli dağıtılarak) rastgele parçalar alınır, dil modeli bu konuları ölçen, üniversite derslerinde 4, YKS derslerinde 5 şıklı sorular yazar; senaryo ve çeldiriciler için kendi alan bilgisini kullanır. Sunucu her soruyu denetler (şık sayısı, tekrar eden şık, boşluk doldurma ya da "metne göre" kalıpları) ve doğru cevabın yeri hep aynı olmasın diye şıkları karıştırır. Doğru cevap, test bitene (sınav modu) ya da soru cevaplanana (çalışma modu) kadar uygulamaya gönderilmez. "Bu soru hatalı" denen sorular puana ve konu takibine sayılmaz.
+5. **Test çöz:** seçilen konulardan rastgele parçalar alınır, dil modeli bu konuları ölçen, üniversite derslerinde 4, YKS derslerinde 5 şıklı sorular yazar. Tek istekte en az 12 soru üretilir; artanlar soru bankasında (`question_bank`) saklanır ve sonraki testler önce buradan kurulur. İpucu ve zorluk da aynı istekte gelir. Sunucu her soruyu denetler (şık sayısı, tekrar eden şık, boşluk doldurma ya da "metne göre" kalıpları) ve şıkları karıştırır. Doğru cevap, test bitene (sınav modu) ya da soru cevaplanana (çalışma modu) kadar uygulamaya gönderilmez. "Bu soru hatalı" denen sorular puana ve konu takibine sayılmaz.
 6. **Konu başarısı:** her konunun son 10 cevabına bakılır; %60 altı zayıf, %60-80 orta, %80 üstü iyi. "Zayıf konulardan test" seçilince soruların yarısı zayıf konulardan gelir.
 7. **Flashcard:** öğrenci isteyince her konu için 4-7 kart arka planda hazırlanır (her kartta kaynak sayfa var). "Biliyorum" denen kart 1, 3 ve 7 gün sonra tekrar gelir, üst üste 3 kez bilinen kart öğrenilmiş sayılır. "Tekrar göster" denen kart aynı oturumun sonuna eklenir. Testte yanlış yapılan konunun kartları ertesi günün tekrarına eklenir.
 
-8. **Çalışma planı:** öğrenci toplam gün sayısını, tekrar günlerini ve konuların kaç günde biteceğini seçer. Sunucu konuları sırayla dağıtır, kalan çalışma günlerine zayıf konulardan başlayan testler, sona tekrar koyar. Plan saklanır; öğrenci günlerin türünü ve konularını değiştirebilir, planı bir gün kaydırabilir.
+8. **Çalışma planı:** öğrenci toplam gün sayısını, tekrar günlerini, konuların kaç günde biteceğini ve not uzunluğunu seçer. Bir gün açılınca notu ve kolaydan zora testi tek istekte hazırlanır; konunun notu saklandığı için aynı konu yeniden gelince tekrar üretilmez. Günün testi bitince gün tamamlanır. Önceki testlerde yanlış yapılan ya da ipucu alınan soruların konuları, sonraki günün başında kısa özet ve yeni sorularla tekrar edilir; tekrar edilen konu listeden çıkar. Çalışılmadan geçen günlerin konuları kalan günlere dağıtılır; konu çalışma günü kalmadıysa bir test günü çalışma gününe çevrilir.
 9. **İlerleme paneli:** günlük çalışma serisi (test, açık uçlu soru ya da kart tekrarı yapılan günler), son 7 günün grafiği, bu hafta ile geçen haftanın karşılaştırması, zayıf konular ve konu başarı çubukları.
-10. **Özet ve kavram haritası:** her dosyanın dersi ve konuları tanınır; konu konu özet, önemli noktalar ve kavramlar sayfa numaralarıyla çıkarılır. Modelin kaynak dışından eklediği açıklama ayrı renkte durur. Kavram haritası dersin konularını ve önemli kavramları bağlantılarıyla çizer. İkisi de bir kez üretilip saklanır, "yeniden çıkar" denmedikçe Gemini kotası harcamaz.
+10. **Özet ve kavram haritası:** seçilen kaynaklar birlikte okunur; konu konu özet, önemli noktalar ve kavramlar dosya ve sayfa numaralarıyla çıkarılır. Kavram haritasında konular en çok 7 ana başlıkta toplanır. İkisi de saklanır, yeniden istenmedikçe Gemini kotası harcamaz.
 11. **Açık uçlu sorular:** materyalden bir soru üretilir, öğrenci cevabını kendi cümleleriyle yazar. Dil modeli cevabı 100 üzerinden puanlar, doğru yazılanları ve eksikleri ayrı listeler, örnek cevabı ve kaynak sayfayı gösterir. 60 ve üstü konu başarısına doğru, altı yanlış olarak sayılır ve o konunun kartları ertesi güne eklenir.
-12. **Tekrar hatırlatması (yalnız telefonda):** Derslerim ekranının altından açılır, saat seçilir (9, 13, 19, 21). O saatte tekrar bekleyen kart varsa telefon bildirim gösterir; bildirime dokununca ilgili dersin kartları açılır. Web tarayıcısında bildirim yoktur.
+12. **Günlük bildirim:** Derslerim ekranından ya da plandan açılır, saat seçilir. Web'de sunucu tarayıcıya bildirim gönderir (web push; imza anahtarını ilk kullanımda sunucu üretip veritabanında saklar), telefon uygulaması yerel bildirim kurar. O gün yapılacak iş yoksa bildirim gitmez.
 13. **Çevrimdışı flashcard:** kart ekranı her açıldığında kartlar cihaza kaydedilir. İnternet yokken kayıtlı kartlarla çalışılır, yapılan tekrarlar cihazda bekler ve internet gelince ekran tekrar açıldığında sunucuya, tekrarın yapıldığı saatle gönderilir.
+14. **Arka plan işleri:** hazırlamalar `jobs` tablosunda tutulur, aynı anda en çok üçü çalışır. Sunucu iş sürerken yeniden başlarsa iş "yarım kaldı" diye görünür ve tek dokunuşla yeniden denenir. Başarısız istek günlük haktan düşmez.
 
-Veritabanı değişiklikleri (`db/init/002_surum2.sql`, `003_surum3.sql`) sunucu her açıldığında otomatik uygulanır; eski veritabanını silmenize gerek yoktur.
+Veritabanı değişiklikleri (`db/init/002_surum2.sql`, `003_surum3.sql`, `004_surum4.sql`) sunucu her açıldığında otomatik uygulanır; eski veritabanını silmenize gerek yoktur.
 
 Dil modeli Google Gemini'nin ücretsiz katmanıdır. Modeller `GEMINI_MODELS` sırasıyla denenir. Ücretsiz API anahtarı [aistudio.google.com](https://aistudio.google.com) adresinden alınır ve `server/.env` içindeki `GEMINI_API_KEY` satırına yazılır.
 

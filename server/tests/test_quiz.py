@@ -3,6 +3,7 @@ import random
 from app import quiz
 from app.quiz import Excerpt, GenQuestion, GenQuiz, validate
 
+from .conftest import make_quiz, run_job
 from .test_qa import _setup_course
 
 EX = [Excerpt("c1", "t1", 2, "A* f = g + h kullanır."), Excerpt("c2", None, 3, "BFS kuyruk kullanır.")]
@@ -61,9 +62,7 @@ def _correct(q):
 def test_calisma_mode_reveals_answer_immediately(client, monkeypatch):
     monkeypatch.setattr(quiz, "generate", _fake_generate)
     h, course = _setup_course(client, monkeypatch)
-    r = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "mode": "calisma"}, headers=h)
-    assert r.status_code == 201, r.text
-    z = r.json()
+    z = make_quiz(client, h, course['id'], count=5, mode="calisma")
     assert len(z["questions"]) == 5 and all(len(q["options"]) == 4 for q in z["questions"])
     assert all("correct_index" not in q for q in z["questions"])
 
@@ -90,9 +89,10 @@ def test_sinav_mode_hides_answers_until_finish_and_yks_has_five(client, monkeypa
     monkeypatch.setattr(quiz, "generate", _fake_generate)
     h, course = _setup_course(client, monkeypatch)
     yks = client.post("/courses", json={"name": "TYT Biyoloji", "exam_type": "yks"}, headers=h).json()
-    assert client.post(f"/courses/{yks['id']}/quizzes", json={"count": 5}, headers=h).status_code == 400  # içerik yok
+    empty = run_job(client, h, yks["id"], "test", count=5)
+    assert empty["status"] == "hata" and "içerik yok" in empty["error"]
 
-    z = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "mode": "sinav"}, headers=h).json()
+    z = make_quiz(client, h, course['id'], count=5, mode="sinav")
     q = z["questions"][0]
     r = client.post(f"/quizzes/{z['id']}/questions/{q['id']}/answer", json={"chosen_index": 1}, headers=h).json()
     assert "correct_index" not in r and r["chosen_index"] == 1
@@ -116,7 +116,7 @@ def test_quiz_topic_filter_and_ownership(client, monkeypatch):
     monkeypatch.setattr(quiz, "generate", gen)
     h, course = _setup_course(client, monkeypatch)
     topic = client.get(f"/courses/{course['id']}", headers=h).json()["topics"][0]
-    z = client.post(f"/courses/{course['id']}/quizzes", json={"count": 5, "topic_ids": [topic["id"]]}, headers=h).json()
+    z = make_quiz(client, h, course['id'], count=5, topic_ids=[topic["id"]])
     assert seen["topics"] == {topic["id"]}
     assert all(q["topic_title"] == "Arama" for q in z["questions"])
 
@@ -127,7 +127,7 @@ def test_quiz_topic_filter_and_ownership(client, monkeypatch):
 
 
 def test_prompt_carries_difficulty_and_previous_questions():
-    p = quiz.build_prompt(EX, 5, 4, "universite", "zor", ["A* nedir?"])
+    p = quiz.build_prompt(EX, 5, "universite", "zor", ["A* nedir?"])
     assert "Zor düzeyde" in p and "- A* nedir?" in p and "TAM OLARAK 4" in p
 
 

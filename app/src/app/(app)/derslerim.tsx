@@ -1,12 +1,13 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
 import { Icon } from '../../components/icon';
-import { Accordion, Button, Card, Chip, ConfirmLink, ErrorNote, Loading, Page, T, styles } from '../../components/ui';
+import { Reminder } from '../../components/reminder';
+import { Button, Card, Chip, ConfirmLink, ErrorNote, Loading, Page, T, styles } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatTurkishDate } from '../../lib/dates';
-import { type ReminderSettings, loadReminderSettings, remindersSupported, saveReminderSettings, scheduleNextReminder } from '../../lib/reminders';
+import { scheduleNextReminder } from '../../lib/reminders';
 import { useSession } from '../../lib/session';
 import { colors, tintAt, tints } from '../../lib/theme';
 import type { Course, ExamType } from '../../lib/types';
@@ -139,53 +140,7 @@ export default function Derslerim() {
           </Pressable>
         )}
       </View>
-      {!!courses?.length && remindersSupported && <Reminder />}
+      {!!courses?.length && <Reminder />}
     </Page>
-  );
-}
-
-const HOURS = [9, 13, 19, 21];
-
-function Reminder() {
-  const [settings, setSettings] = useState<ReminderSettings | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    loadReminderSettings().then(setSettings);
-  }, []);
-
-  async function update(next: ReminderSettings) {
-    setSettings(next);
-    setNote(null);
-    const ok = await saveReminderSettings(next);
-    if (!ok) {
-      setSettings({ ...next, enabled: false });
-      setNote('Bildirim izni verilmedi. Telefonun ayarlarından bu uygulamaya bildirim izni verebilirsin.');
-      return;
-    }
-    if (next.enabled) {
-      const r = await scheduleNextReminder();
-      if (r) setNote(r.total ? `Sonraki hatırlatma: ${r.total} kart için saat ${next.hour}:00.` : 'Şu an o saatte bekleyecek kart yok; kart olduğunda hatırlatırım.');
-    }
-  }
-
-  if (!settings) return null;
-  return (
-    <Accordion title="Tekrar hatırlatması" subtitle={settings.enabled ? `Her gün ${settings.hour}:00` : 'Kapalı'}>
-      <T s={14} c={colors.muted}>
-        Tekrar zamanı gelen flashcard'lar için seçtiğin saatte telefonuna bildirim gelir.
-      </T>
-      <View style={styles.wrap}>
-        <Chip label="Kapalı" active={!settings.enabled} onPress={() => update({ ...settings, enabled: false })} />
-        {HOURS.map((h) => (
-          <Chip key={h} label={`${h}:00`} active={settings.enabled && settings.hour === h} onPress={() => update({ enabled: true, hour: h })} />
-        ))}
-      </View>
-      {note && (
-        <T s={14} c={colors.muted}>
-          {note}
-        </T>
-      )}
-    </Accordion>
   );
 }

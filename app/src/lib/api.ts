@@ -9,22 +9,26 @@ import type {
   CourseStats,
   CourseDetail,
   CourseProgress,
-  Difficulty,
+  DayView,
   DocumentRow,
   ExamType,
   Flashcard,
+  Job,
+  JobKind,
+  JobList,
+  Length,
   OfflineCard,
   OpenQuestion,
   PageView,
   PlanDay,
   PlanSettings,
   Quiz,
-  QuizMode,
   QuizQuestion,
   QuizSummary,
   ReminderInfo,
   ReviewResult,
   StudyPlan,
+  SummaryInfo,
   SummaryView,
 } from './types';
 
@@ -91,8 +95,6 @@ export const api = {
   page: (docId: string, page: number, quote?: string) =>
     request<PageView>(`/documents/${docId}/pages/${page}${quote ? `?quote=${encodeURIComponent(quote)}` : ''}`),
   progress: (courseId: string) => request<CourseProgress>(`/courses/${courseId}/progress`),
-  generateCards: (courseId: string) =>
-    request<{ started: boolean; message?: string }>(`/courses/${courseId}/flashcards/generate`, { method: 'POST' }),
   dueCards: (courseId: string, topicIds?: string[]) =>
     request<Flashcard[]>(`/courses/${courseId}/flashcards/due${topicIds?.length ? `?topics=${topicIds.join(',')}` : ''}`),
   reviewCard: (cardId: string, known: boolean, reviewedAt?: string) =>
@@ -101,7 +103,7 @@ export const api = {
       body: JSON.stringify({ known, reviewed_at: reviewedAt ?? null }),
     }),
   offlineCards: (courseId: string) => request<OfflineCard[]>(`/courses/${courseId}/flashcards/offline`),
-  reminder: (at: Date) => request<ReminderInfo>(`/me/reminder?at=${encodeURIComponent(at.toISOString())}`),
+  reminder: (at: Date) => request<ReminderInfo>(`/me/reminder?at=${encodeURIComponent(at.toISOString())}&tz=${TZ}`),
   setExamDate: (courseId: string, examDate: string | null) =>
     request<{ exam_date: string | null }>(`/courses/${courseId}/exam-date`, {
       method: 'PUT',
@@ -114,21 +116,28 @@ export const api = {
     request<StudyPlan>(`/courses/${courseId}/plan/days?tz=${TZ}`, { method: 'PUT', body: JSON.stringify({ days }) }),
   deletePlan: (courseId: string) => request<{ deleted: boolean }>(`/courses/${courseId}/plan`, { method: 'DELETE' }),
   stats: (courseId: string) => request<CourseStats>(`/courses/${courseId}/stats?tz=${TZ}`),
-  summary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`),
-  makeSummary: (docId: string) => request<SummaryView>(`/documents/${docId}/summary`, { method: 'POST' }),
+  planDay: (courseId: string, dayId: string) => request<DayView>(`/courses/${courseId}/plan/days/${dayId}?tz=${TZ}`),
+  markRead: (courseId: string, dayId: string) => request<{ read: boolean }>(`/courses/${courseId}/plan/days/${dayId}/read`, { method: 'POST' }),
+  setNoteLength: (courseId: string, note_length: Length) =>
+    request<{ note_length: Length }>(`/courses/${courseId}/plan/note-length`, { method: 'PUT', body: JSON.stringify({ note_length }) }),
+  dismissPlanNotice: (courseId: string) => request<unknown>(`/courses/${courseId}/plan/notice/dismiss`, { method: 'POST' }),
+  summaries: (courseId: string) => request<SummaryInfo[]>(`/courses/${courseId}/summaries`),
+  summary: (id: string) => request<SummaryView>(`/summaries/${id}`),
+  deleteSummary: (id: string) => request<{ deleted: boolean }>(`/summaries/${id}`, { method: 'DELETE' }),
   conceptMap: (courseId: string) => request<ConceptMapView>(`/courses/${courseId}/concept-map`),
-  makeConceptMap: (courseId: string) => request<ConceptMapView>(`/courses/${courseId}/concept-map`, { method: 'POST' }),
+  startJob: (courseId: string, kind: JobKind, params: object) =>
+    request<Job>(`/courses/${courseId}/jobs`, { method: 'POST', body: JSON.stringify({ kind, params }) }),
+  jobs: () => request<JobList>('/jobs'),
+  retryJob: (id: string) => request<Job>(`/jobs/${id}/retry`, { method: 'POST' }),
+  dismissJob: (id: string) => request<unknown>(`/jobs/${id}/dismiss`, { method: 'POST' }),
+  pushKey: () => request<{ key: string }>('/push/key'),
+  pushSubscribe: (sub: PushSubscriptionJSON, hour: number) =>
+    request<{ hour: number }>('/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.keys, hour, tz: TZ }) }),
+  pushUnsubscribe: (endpoint: string) => request<unknown>('/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) }),
   openQuestions: (courseId: string) => request<OpenQuestion[]>(`/courses/${courseId}/open-questions`),
-  newOpenQuestion: (courseId: string, topicIds?: string[]) =>
-    request<OpenQuestion>(`/courses/${courseId}/open-questions`, {
-      method: 'POST',
-      body: JSON.stringify({ topic_ids: topicIds?.length ? topicIds : null }),
-    }),
   openQuestion: (id: string) => request<OpenQuestion>(`/open-questions/${id}`),
   answerOpenQuestion: (id: string, answer: string) =>
     request<OpenQuestion>(`/open-questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
-  createQuiz: (courseId: string, body: { count: number; mode: QuizMode; topic_ids?: string[]; focus_weak?: boolean; difficulty?: Difficulty }) =>
-    request<Quiz>(`/courses/${courseId}/quizzes`, { method: 'POST', body: JSON.stringify(body) }),
   quizzes: (courseId: string) => request<QuizSummary[]>(`/courses/${courseId}/quizzes`),
   quiz: (quizId: string) => request<Quiz>(`/quizzes/${quizId}`),
   answerQuestion: (quizId: string, questionId: string, chosen_index: number) =>
@@ -136,6 +145,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ chosen_index }),
     }),
+  hint: (quizId: string, questionId: string) => request<QuizQuestion>(`/quizzes/${quizId}/questions/${questionId}/hint`, { method: 'POST' }),
   flagQuestion: (quizId: string, questionId: string) =>
     request<QuizQuestion>(`/quizzes/${quizId}/questions/${questionId}/flag`, { method: 'POST' }),
   finishQuiz: (quizId: string) => request<Quiz>(`/quizzes/${quizId}/finish`, { method: 'POST' }),

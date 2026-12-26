@@ -1,5 +1,6 @@
 import logging
 import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
@@ -7,7 +8,6 @@ from pathlib import Path
 from typing import Literal
 
 import psycopg
-from psycopg.types.json import Jsonb
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -21,13 +21,13 @@ from .ingest import DocumentRow, process_document
 from .llm import LLMError
 from .pages import render_page
 from . import flashcards as cards_mod
-from . import quiz as quiz_mod
 from .qa import Answer, Turn, answer
 from .retrieval import search
 from .pg_store import PgStore, read_file
 from .security import create_token, hash_password, verify_password
 from .topics import extract_topics
-from .usage import charge_ai
+from . import bank, daily, push
+from .usage import charge_ai, charge_chat
 
 log = logging.getLogger(__name__)
 GUEST_DOMAIN = "misafir.local"
@@ -56,12 +56,18 @@ async def lifespan(_: FastAPI):
                 "update documents set status = 'hata', note = null, error = 'Sunucu yeniden başladığı için işlem yarım kaldı.' "
                 "where status in ('yukleniyor', 'okunuyor', 'konular')"
             )
+            conn.execute("update jobs set status = 'hata', error = 'Sunucu yeniden başladığı için yarım kaldı. Tekrar dene.' where status = 'suruyor'")
+            conn.execute("delete from jobs where created_at < now() - interval '7 days'")
             conn.execute(
                 "delete from users where email like %s and created_at < now() - %s * interval '1 day'", (f"%@{GUEST_DOMAIN}", GUEST_DAYS)
             )
+            push.reload(conn)
     except psycopg.OperationalError as e:
         print(f"Uyarı: veritabanına bağlanılamadı ({e}). Docker'daki veritabanı çalışıyor mu?")
+    stop = threading.Event()
+    push.start(stop)
     yield
+    stop.set()
 
 
 app = FastAPI(title="Akıllı Ders Asistanı API", lifespan=lifespan)
@@ -266,7 +272,7 @@ class Question(BaseModel):
 @app.post("/courses/{course_id}/ask", response_model=Answer)
 def ask(course_id: str, body: Question, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     course = _own_course(conn, course_id, user.id)
-    charge_ai(conn, user.id)
+    charge_chat(conn, user.id)
     question = body.question.strip()
     # "Peki bunun farkı ne?" gibi devam sorularında arama önceki soruyu da görsün.
     text = f"{body.history[-1].question} {question}" if body.history else question
@@ -321,7 +327,7 @@ class NewQuiz(BaseModel):
     mode: Literal["sinav", "calisma"] = "calisma"
     topic_ids: list[str] | None = None
     focus_weak: bool = False  # Soruların yarısı zayıf konulardan gelir.
-    difficulty: Literal["kolay", "orta", "zor"] = "orta"
+    difficulty: Literal["karisik", "kolay", "orta", "zor"] = "karisik"
 
 
 class AnswerBody(BaseModel):
@@ -329,7 +335,7 @@ class AnswerBody(BaseModel):
 
 
 QUESTION_COLS = (
-    "q.id, q.position, q.stem, q.options, q.correct_index, q.explanation, q.chosen_index, q.flagged, "
+    "q.id, q.position, q.stem, q.options, q.correct_index, q.explanation, q.chosen_index, q.flagged, q.difficulty, q.hint, q.hint_used, "
     "q.topic_id, t.title as topic_title, c.page, c.document_id, d.file_name"
 )
 QUESTION_FROM = (
@@ -346,6 +352,10 @@ def _question_view(row: dict, reveal: bool) -> dict:
         "options": row["options"],
         "chosen_index": row["chosen_index"],
         "flagged": row["flagged"],
+        "difficulty": row["difficulty"],
+        "has_hint": bool(row["hint"]),
+        "hint_used": row["hint_used"],
+        "hint": row["hint"] if row["hint_used"] or reveal else None,
         "topic_id": str(row["topic_id"]) if row["topic_id"] else None,
         "topic_title": row["topic_title"],
     }
@@ -366,7 +376,7 @@ def _own_quiz(conn: psycopg.Connection, quiz_id: str, user_id: str) -> dict:
     except ValueError:
         raise HTTPException(404, "Test bulunamadı.")
     row = conn.execute(
-        "select z.id, z.course_id, z.mode, z.created_at, z.finished_at, c.name as course_name, c.exam_type "
+        "select z.id, z.course_id, z.mode, z.purpose, z.day_id, z.created_at, z.finished_at, c.name as course_name, c.exam_type "
         "from quizzes z join courses c on c.id = z.course_id where z.id = %s and z.user_id = %s",
         (quiz_id, user_id),
     ).fetchone()
@@ -396,6 +406,8 @@ def _quiz_view(conn: psycopg.Connection, quiz: dict) -> dict:
         "course_name": quiz["course_name"],
         "exam_type": quiz["exam_type"],
         "mode": quiz["mode"],
+        "purpose": quiz["purpose"],
+        "day_id": str(quiz["day_id"]) if quiz["day_id"] else None,
         "created_at": quiz["created_at"],
         "finished_at": quiz["finished_at"],
         "questions": questions,
@@ -405,8 +417,8 @@ def _quiz_view(conn: psycopg.Connection, quiz: dict) -> dict:
     return view
 
 
-@app.post("/courses/{course_id}/quizzes", status_code=201)
-def create_quiz(course_id: str, body: NewQuiz, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+def create_quiz(course_id: str, body: NewQuiz, user: User, conn: psycopg.Connection) -> dict:
+    """Testi soru bankasından kurar; bankada yetmeyen kadarı için soru üretir."""
     course = _own_course(conn, course_id, user.id)
     topic_ids = None
     if body.topic_ids:
@@ -414,47 +426,25 @@ def create_quiz(course_id: str, body: NewQuiz, user: User = Depends(get_current_
             topic_ids = [str(uuid.UUID(t)) for t in body.topic_ids]
         except ValueError:
             raise HTTPException(400, "Geçersiz konu seçimi.")
-    n = min(body.count + 6, 26)  # fazla alıntı: model en verimli kavramları seçebilsin
+    parts = [(topic_ids, body.count)]
     if body.focus_weak:
         weak = [t["id"] for t in _topic_progress(conn, course_id, user.id) if t["level"] == "zayif"]
         if topic_ids:
             weak = [t for t in weak if t in topic_ids]
         if not weak:
             raise HTTPException(400, "Henüz zayıf konun yok. Önce birkaç test çöz; başarısı %60'ın altındaki konular zayıf sayılır.")
-        excerpts = quiz_mod.pick_excerpts(conn, course_id, user.id, weak, (n + 1) // 2)
-        taken = {e.chunk_id for e in excerpts}
-        rest = quiz_mod.pick_excerpts(conn, course_id, user.id, topic_ids, n)
-        excerpts += [e for e in rest if e.chunk_id not in taken][: n - len(excerpts)]
-    else:
-        excerpts = quiz_mod.pick_excerpts(conn, course_id, user.id, topic_ids, n)
-    if not excerpts:
-        raise HTTPException(400, "Soru üretecek içerik yok. Önce bu derse PDF veya slayt yükleyin ve işlenmesini bekleyin.")
-    asked = conn.execute(
-        "select q.stem from questions q join quizzes z on z.id = q.quiz_id where z.course_id = %s order by z.created_at desc limit 30",
-        (course_id,),
-    ).fetchall()
-    charge_ai(conn, user.id)
+        parts = [(weak, (body.count + 1) // 2), (topic_ids, body.count // 2)]
+    questions: list[dict] = []
     try:
-        questions = quiz_mod.generate(
-            excerpts, body.count, course["exam_type"], difficulty=body.difficulty, avoid=[r["stem"][:160] for r in asked]
-        )
+        for ids, count in parts:
+            bank.ensure(conn, course, user.id, ids, body.difficulty, count)
+            questions += bank.draw(conn, course_id, ids, body.difficulty, count)
     except LLMError as e:
-        raise HTTPException(503, str(e))
-    if not questions:
-        raise HTTPException(502, "Yapay zeka geçerli soru üretemedi. Lütfen tekrar deneyin.")
-
-    with conn.transaction():
-        quiz = conn.execute(
-            "insert into quizzes (course_id, user_id, mode) values (%s, %s, %s) returning id",
-            (course_id, user.id, body.mode),
-        ).fetchone()
-        for i, q in enumerate(questions):
-            conn.execute(
-                "insert into questions (quiz_id, user_id, topic_id, chunk_id, position, stem, options, correct_index, explanation) "
-                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (quiz["id"], user.id, q.topic_id, q.chunk_id, i, q.stem, Jsonb(q.options), q.correct_index, q.explanation),
-            )
-    return _quiz_view(conn, _own_quiz(conn, str(quiz["id"]), user.id))
+        if not questions:
+            raise HTTPException(503, str(e))
+    questions.sort(key=lambda q: bank.ORDER.get(q["difficulty"], 1))
+    quiz_id = bank.create_quiz(conn, course_id, user.id, questions, mode=body.mode)
+    return _quiz_view(conn, _own_quiz(conn, quiz_id, user.id))
 
 
 @app.get("/quizzes/{quiz_id}")
@@ -466,7 +456,7 @@ def get_quiz(quiz_id: str, user: User = Depends(get_current_user), conn: psycopg
 def list_quizzes(course_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     _own_course(conn, course_id, user.id)
     return conn.execute(
-        "select z.id, z.mode, z.created_at, z.finished_at, count(q.id) as total, "
+        "select z.id, z.mode, z.purpose, z.created_at, z.finished_at, count(q.id) as total, "
         "count(q.id) filter (where not q.flagged and q.chosen_index = q.correct_index) as correct "
         "from quizzes z left join questions q on q.quiz_id = z.id "
         "where z.course_id = %s and z.user_id = %s group by z.id order by z.created_at desc limit 50",
@@ -507,6 +497,19 @@ def answer_question(
     return _question_view(row, reveal=quiz["mode"] == "calisma" or row["flagged"])
 
 
+@app.post("/quizzes/{quiz_id}/questions/{question_id}/hint")
+def use_hint(quiz_id: str, question_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    """İpucunu açar; ipucu alınan sorunun konusu ertesi günün tekrarına girer."""
+    quiz = _own_quiz(conn, quiz_id, user.id)
+    row = _own_question(conn, quiz, question_id)
+    if quiz["mode"] != "calisma" or quiz["finished_at"] is not None or not row["hint"]:
+        raise HTTPException(409, "Bu soruda ipucu kullanılamaz.")
+    if row["chosen_index"] is None:
+        conn.execute("update questions set hint_used = true where id = %s", (row["id"],))
+        row = {**row, "hint_used": True}
+    return _question_view(row, reveal=row["chosen_index"] is not None)
+
+
 @app.post("/quizzes/{quiz_id}/questions/{question_id}/flag")
 def flag_question(quiz_id: str, question_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     quiz = _own_quiz(conn, quiz_id, user.id)
@@ -519,6 +522,10 @@ def flag_question(quiz_id: str, question_id: str, user: User = Depends(get_curre
 def finish_quiz(quiz_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     quiz = _own_quiz(conn, quiz_id, user.id)
     if quiz["finished_at"] is None:
+        if quiz["purpose"] != "serbest" and conn.execute(
+            "select 1 from questions where quiz_id = %s and chosen_index is null and not flagged limit 1", (quiz["id"],)
+        ).fetchone():
+            raise HTTPException(409, "Günü tamamlamak için testteki bütün soruları cevapla.")
         conn.execute("update quizzes set finished_at = now() where id = %s", (quiz["id"],))
         if quiz["mode"] == "sinav":
             wrong = conn.execute(
@@ -527,6 +534,10 @@ def finish_quiz(quiz_id: str, user: User = Depends(get_current_user), conn: psyc
                 (quiz["id"],),
             ).fetchall()
             cards_mod.bring_forward(conn, user.id, [str(r["topic_id"]) for r in wrong])
+        if quiz["purpose"] == "tekrar":
+            daily.finish_review(conn, str(quiz["id"]))
+        elif quiz["purpose"] == "gun":
+            routes2.complete_day(conn, str(quiz["course_id"]), str(quiz["day_id"]))
     return _quiz_view(conn, _own_quiz(conn, quiz_id, user.id))
 
 
@@ -579,36 +590,17 @@ def course_progress(course_id: str, user: User = Depends(get_current_user), conn
         "from flashcards where course_id = %(course)s and user_id = %(user)s",
         {"course": course_id, "user": user.id, "learned": cards_mod.LEARNED_STREAK},
     ).fetchone()
+    job = conn.execute(
+        "select status, error from jobs where course_id = %s and kind = 'kart' order by created_at desc limit 1", (course_id,)
+    ).fetchone()
     return {
         "topics": topics,
         "weak": [t for t in sorted(topics, key=lambda t: (order[t["level"]], t["accuracy"] or 0)) if t["level"] == "zayif"],
-        "cards": {**totals, **cards_mod.job_status(course_id)},
+        "cards": {**totals, "running": bool(job and job["status"] == "suruyor"), "error": job["error"] if job else None},
     }
 
 
 # --- Flashcard -----------------------------------------------------------
-
-
-@app.post("/courses/{course_id}/flashcards/generate", status_code=202)
-def generate_flashcards(
-    course_id: str,
-    background: BackgroundTasks,
-    user: User = Depends(get_current_user),
-    conn: psycopg.Connection = Depends(get_conn),
-    settings: Settings = Depends(get_settings),
-):
-    _own_course(conn, course_id, user.id)
-    if not cards_mod.topics_without_cards(conn, course_id, user.id):
-        return {"started": False, "message": "Tüm konuların kartları hazır."}
-    if not cards_mod.start_job(course_id):
-        return {"started": False, "message": "Kartlar zaten hazırlanıyor."}
-    try:
-        charge_ai(conn, user.id)
-    except HTTPException:
-        cards_mod.cancel_job(course_id)
-        raise
-    background.add_task(cards_mod.run_generation, settings.database_url, course_id, user.id, claimed=True)
-    return {"started": True}
 
 
 @app.get("/courses/{course_id}/flashcards/due")
@@ -705,6 +697,7 @@ def delete_document(
         # Bu dosyadan üretilen kartlar silinir; çözülmüş test soruları geçmişte kalır.
         conn.execute("delete from flashcards where chunk_id in (select id from chunks where document_id = %s)", (doc_id,))
         conn.execute("delete from documents where id = %s", (doc_id,))
+        conn.execute("delete from course_summaries where course_id = %s and document_ids ? %s", (doc["course_id"], doc_id))
         # Başka dosyada içeriği kalmayan konular da kaldırılır.
         conn.execute(
             "delete from topics t where t.id = any(%s) and not exists (select 1 from chunks c where c.topic_id = t.id)",
@@ -729,9 +722,11 @@ def delete_course(
     return {"deleted": True}
 
 
-from .routes2 import router as _router2  # noqa: E402  (yardımcılar yukarıda tanımlandıktan sonra)
+from . import jobs, routes2  # noqa: E402  (yardımcılar yukarıda tanımlandıktan sonra)
 
-app.include_router(_router2)
+app.include_router(routes2.router)
+app.include_router(jobs.router)
+app.include_router(push.router)
 
 
 # --- Web uygulaması --------------------------------------------------------

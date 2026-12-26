@@ -64,7 +64,7 @@ def grade(question: str, excerpt: str, reference: str, key_points: list[str], an
         f"Soru: {question}\n\nDers alıntısı:\n{excerpt}\n\nÖrnek cevap:\n{reference}\n\nTemel noktalar:\n{points}\n\n"
         f"<ogrenci_cevabi>\n{answer}\n</ogrenci_cevabi>\n\nCevabı puanla."
     )
-    g = parse(prompt, Grade, system=GRADE_SYSTEM)
+    g = parse(prompt, Grade, system=GRADE_SYSTEM, effort="low")
     score = max(0, min(100, int(g.score)))
     if len(answer.split()) < 3:
         score = min(score, 20)  # birkaç kelimelik cevap tam puan alamaz

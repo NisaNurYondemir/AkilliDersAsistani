@@ -1,195 +1,187 @@
-import { useLocalSearchParams } from 'expo-router';
-import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, useWindowDimensions } from 'react-native';
-import Svg, { G, Line, Rect, Text as SvgText } from 'react-native-svg';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import { Pressable, View, useWindowDimensions } from 'react-native';
 
-import { Accordion, Button, Card, ErrorNote, Focus, Loading, T } from '../../../../components/ui';
+import { Icon } from '../../../../components/icon';
+import { Preparing } from '../../../../components/jobs';
+import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
+import { Accordion, Button, Card, ErrorNote, Focus, Loading, T, styles } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
-import { useBack } from '../../../../lib/nav';
-import { colors, font, tintAt, tints } from '../../../../lib/theme';
-import type { ConceptMapView, MapEdge, MapNode } from '../../../../lib/types';
+import { useJob } from '../../../../lib/jobs';
+import { message, useBack } from '../../../../lib/nav';
+import { type Tint, colors, tints } from '../../../../lib/theme';
+import type { ConceptMap, CourseDetail, MapTopic } from '../../../../lib/types';
 
-type Placed = MapNode & { x: number; y: number; w: number; h: number; lines: string[] };
-
-const FONT = 12;
-
-/** Etiketi en fazla 18 karakterlik satırlara böler. */
-function wrap(label: string, max = 18): string[] {
-  const words = label.split(/\s+/);
-  const lines: string[] = [];
-  let line = '';
-  for (const w of words) {
-    if (line && (line + ' ' + w).length > max) {
-      lines.push(line);
-      line = w;
-    } else line = line ? `${line} ${w}` : w;
-  }
-  if (line) lines.push(line);
-  return lines.slice(0, 3);
-}
-
-/** Konular iç halkada, kavramlar bağlı oldukları konunun dışında yerleşir. */
-function layout(nodes: MapNode[], edges: MapEdge[], size: number): Placed[] {
-  const c = size / 2;
-  const topics = nodes.filter((n) => n.kind === 'konu');
-  const concepts = nodes.filter((n) => n.kind !== 'konu');
-  const angle: Record<string, number> = {};
-  topics.forEach((t, i) => (angle[t.id] = (2 * Math.PI * i) / Math.max(1, topics.length) - Math.PI / 2));
-  const perTopic: Record<string, number> = {};
-  const placed: Placed[] = [];
-  const make = (n: MapNode, x: number, y: number): Placed => {
-    const lines = wrap(n.label);
-    const w = Math.max(...lines.map((l) => l.length)) * FONT * 0.6 + 18;
-    const h = lines.length * (FONT + 3) + 12;
-    return { ...n, x, y, w, h, lines };
-  };
-  const r1 = size * (topics.length > 6 ? 0.27 : 0.22);
-  topics.forEach((t) => placed.push(make(t, c + r1 * Math.cos(angle[t.id]), c + r1 * Math.sin(angle[t.id]))));
-  const r2 = size * 0.42;
-  let free = 0;
-  concepts.forEach((n) => {
-    const link = edges.find((e) => (e.source === n.id && angle[e.target] !== undefined) || (e.target === n.id && angle[e.source] !== undefined));
-    let a: number;
-    if (link) {
-      const t = angle[link.source] !== undefined ? link.source : link.target;
-      const k = (perTopic[t] = (perTopic[t] ?? 0) + 1);
-      const spread = (Math.PI / Math.max(3, topics.length)) * 0.8;
-      a = angle[t] + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * spread * 0.6 - (k === 1 ? spread * 0.6 : 0);
-    } else {
-      a = (2 * Math.PI * free++) / Math.max(1, concepts.length) + Math.PI / 7;
-    }
-    placed.push(make(n, c + r2 * Math.cos(a), c + r2 * Math.sin(a)));
-  });
-  // Kenarlardan taşmasın.
-  return placed.map((p) => ({
-    ...p,
-    x: Math.min(size - p.w / 2 - 4, Math.max(p.w / 2 + 4, p.x)),
-    y: Math.min(size - p.h / 2 - 4, Math.max(p.h / 2 + 4, p.y)),
-  }));
-}
+const TINTS: Tint[] = ['mor', 'mavi', 'yesil', 'pembe'];
 
 export default function Harita() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const back = useBack(id);
-  const { width } = useWindowDimensions();
-  const [view, setView] = useState<ConceptMapView | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [course, setCourse] = useState<CourseDetail | null>(null);
+  const [map, setMap] = useState<ConceptMap | null>(null);
+  const [selected, setSelected] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.conceptMap(id).then(setView).catch((e) => setError(e.message));
+  const load = useCallback(() => {
+    Promise.all([api.course(id), api.conceptMap(id)])
+      .then(([c, v]) => {
+        setCourse(c);
+        setMap(v.map);
+        setSelected((s) => s ?? c.topics.map((t) => t.id));
+      })
+      .catch((e) => setError(message(e, 'Harita yüklenemedi.')));
   }, [id]);
+  useFocusEffect(load);
 
-  async function generate() {
-    setBusy(true);
-    setError(null);
-    try {
-      setView(await api.makeConceptMap(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Harita oluşturulamadı.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const size = Math.max(Math.min(width - 32, 720), 600);
-  const scrolls = size > width - 32;
-  const hScroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const map = view?.map;
-  const placed = useMemo(() => (map ? layout(map.nodes, map.edges, size) : []), [map, size]);
-  const byId = Object.fromEntries(placed.map((p) => [p.id, p]));
+  const job = useJob(id, 'harita', load);
+  const groups = useMemo(() => (course ? groupBySource(course) : []), [course]);
 
   return (
-    <Focus title="Kavram haritası" onClose={back} maxWidth={760}>
-      <ErrorNote text={error} />
-      {!view && !error && <Loading />}
-      {busy ? (
-        <Loading text="Konular arasındaki bağlar çıkarılıyor…" />
-      ) : view && !map ? (
-        <Card tint="mavi" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
-          <T style={{ textAlign: 'center' }}>Konuların ve temel kavramların birbirine nasıl bağlandığını tek ekranda gör.</T>
-          <Button title="Haritayı çıkar" icon="spark" tint="mavi" onPress={generate} />
-        </Card>
+    <Focus title="Kavram haritası" onClose={back} maxWidth={960}>
+      <ErrorNote text={error ?? job.error} />
+      {!course || !selected ? (
+        !error && <Loading />
       ) : (
-        map && (
-          <>
-            <ScrollView
-              ref={hScroll}
-              horizontal
-              contentContainerStyle={{ minWidth: size }}
-              // Dar ekranda haritanın ortasından başla.
-              onContentSizeChange={() => scrolls && hScroll.current?.scrollTo({ x: (size - (width - 32)) / 2, animated: false })}
-            >
-            <Svg width={size} height={size} accessibilityLabel="Kavram haritası">
-              {map.edges.map((e, i) => {
-                const a = byId[e.source];
-                const b = byId[e.target];
-                if (!a || !b) return null;
-                return <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#DAD5EA" strokeWidth={1.5} />;
-              })}
-              {map.edges.map((e, i) => {
-                const a = byId[e.source];
-                const b = byId[e.target];
-                if (!a || !b || !e.label) return null;
-                return (
-                  <SvgText key={`l${i}`} x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 3} fontSize={10} fontFamily={font.n} fill={colors.muted} textAnchor="middle">
-                    {e.label}
-                  </SvgText>
-                );
-              })}
-              {placed.map((p, i) => {
-                const topic = p.kind === 'konu';
-                    const t = tints[tintAt(i)];
-                return (
-                  <G key={p.id}>
-                    <Rect
-                      x={p.x - p.w / 2}
-                      y={p.y - p.h / 2}
-                      width={p.w}
-                      height={p.h}
-                      rx={12}
-                      fill={topic ? t.bg : '#FFFFFF'}
-                      stroke={topic ? t.fill : colors.border}
-                      strokeWidth={1.5}
-                    />
-                    {p.lines.map((l, j) => (
-                      <SvgText
-                        key={j}
-                        x={p.x}
-                        y={p.y - p.h / 2 + 6 + FONT + j * (FONT + 3) - 2}
-                        fontSize={FONT}
-                        fontFamily={topic ? font.m : font.n}
-                        fill={topic ? t.ink : colors.text}
-                        textAnchor="middle"
-                      >
-                        {l}
-                      </SvgText>
-                    ))}
-                  </G>
-                );
-              })}
-            </Svg>
-            </ScrollView>
-            <Accordion title="Bağlantılar" subtitle={`${map.edges.length} bağlantı${scrolls ? ' · haritayı yana kaydırabilirsin' : ''}`}>
-              {map.edges.map((e, i) => (
-                <T key={i} s={14}>
-                  <T s={14} w="m">
-                    {byId[e.source]?.label}
-                  </T>
-                  <T s={14} c={colors.muted}>
-                    {' '}
-                    {e.label}:{' '}
-                  </T>
-                  <T s={14} w="m">
-                    {byId[e.target]?.label}
-                  </T>
-                </T>
-              ))}
+        <>
+          {job.busy ? (
+            <Preparing text="Konular ana başlıklarda toplanıyor, aralarındaki bağlar çıkarılıyor." onLeave={back} />
+          ) : map ? (
+            <Tree map={map} courseId={id} courseName={course.name} />
+          ) : (
+            <Card tint="mavi">
+              <T>Konuların ana başlıklarda nasıl toplandığını ve birbirine nasıl bağlandığını gör.</T>
+            </Card>
+          )}
+          {!job.busy && (
+            <Accordion title={map ? 'Haritayı yeniden çıkar' : 'Hangi konular haritada olsun?'} subtitle={`${selected.length}/${course.topics.length} konu seçili`} initial={!map}>
+              <TopicPicker groups={groups} selected={selected} onChange={setSelected} />
+              <Button title="Haritayı çıkar" icon="spark" tint="mavi" disabled={selected.length < 2} onPress={() => job.run({ topic_ids: selected })} />
             </Accordion>
-            <Button title="Haritayı yeniden çıkar" icon="refresh" kind="plain" small onPress={generate} />
-          </>
-        )
+          )}
+        </>
       )}
     </Focus>
+  );
+}
+
+/** Ders → ana başlık → konu → kavram. Kutular yan yana dizildiği için konu sayısı ne olursa olsun üst üste binmez. */
+function Tree({ map, courseId, courseName }: { map: ConceptMap; courseId: string; courseName: string }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 760;
+  const [open, setOpen] = useState<number[]>(map.groups.length > 1 ? [0] : map.groups.map((_, i) => i));
+  const [picked, setPicked] = useState<string | null>(null);
+  const all = open.length === map.groups.length;
+  const total = map.groups.reduce((n, g) => n + g.topics.length, 0);
+
+  return (
+    <View style={{ gap: 12 }}>
+      <View style={[styles.row, { flexWrap: 'wrap' }]}>
+        <T s={13} c={colors.muted} style={{ flex: 1, minWidth: 180 }}>
+          {map.groups.length} ana başlık, {total} konu. Bağlantılarını görmek için konuya dokun.
+        </T>
+        <Button title={all ? 'Hepsini kapat' : 'Hepsini aç'} kind="plain" small onPress={() => setOpen(all ? [] : map.groups.map((_, i) => i))} />
+      </View>
+      <View style={{ alignSelf: wide ? 'flex-start' : 'stretch', backgroundColor: colors.card, borderWidth: 1.5, borderColor: tints.mor.fill, borderRadius: 16, paddingVertical: 10, paddingHorizontal: 16 }}>
+        <T s={17} w="b">
+          {courseName}
+        </T>
+      </View>
+      <View style={{ marginLeft: 14, borderLeftWidth: 2, borderLeftColor: colors.border, gap: 12 }}>
+        {map.groups.map((g, i) => {
+          const tint = TINTS[i % TINTS.length];
+          const t = tints[tint];
+          const on = open.includes(i);
+          return (
+            <View key={i} style={{ flexDirection: wide ? 'row' : 'column', alignItems: 'flex-start' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', width: wide ? 250 : '100%' }}>
+                <View style={{ width: 16, height: 2, backgroundColor: colors.border }} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: on }}
+                  onPress={() => setOpen(on ? open.filter((x) => x !== i) : [...open, i])}
+                  style={[styles.row, { flex: 1, backgroundColor: t.bg, borderColor: t.fill, borderWidth: 1.5, borderRadius: 14, padding: 10, paddingHorizontal: 12 }]}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <T w="b" c={t.ink}>
+                      {g.title}
+                    </T>
+                    <T s={12} c={colors.muted}>
+                      {g.topics.length} konu
+                    </T>
+                  </View>
+                  <View style={{ transform: [{ rotate: on ? (wide ? '180deg' : '270deg') : wide ? '0deg' : '90deg' }] }}>
+                    <Icon name="next" size={15} color={t.ink} />
+                  </View>
+                </Pressable>
+              </View>
+              {on && (
+                <View
+                  style={[
+                    { borderLeftWidth: 2, borderLeftColor: t.line, gap: 8, paddingVertical: 2 },
+                    wide ? { flex: 1, minWidth: 0, marginLeft: 16 } : { alignSelf: 'stretch', marginLeft: 34, marginTop: 8 },
+                  ]}
+                >
+                  {g.topics.map((x) => (
+                    <TopicNode key={x.topic_id} topic={x} tint={tint} open={picked === x.topic_id} onPress={() => setPicked(picked === x.topic_id ? null : x.topic_id)} map={map} courseId={courseId} />
+                  ))}
+                </View>
+              )}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function TopicNode({ topic, tint, open, onPress, map, courseId }: { topic: MapTopic; tint: Tint; open: boolean; onPress: () => void; map: ConceptMap; courseId: string }) {
+  const router = useRouter();
+  const t = tints[tint];
+  const title = (id: string) => map.groups.flatMap((g) => g.topics).find((x) => x.topic_id === id)?.title ?? '';
+  const links = map.links.filter((l) => l.source === topic.topic_id || l.target === topic.topic_id);
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+      <View style={{ width: 14, height: 2, marginTop: 20, backgroundColor: t.line }} />
+      <View style={{ flex: 1, minWidth: 0, backgroundColor: open ? t.bg : colors.card, borderWidth: 1, borderColor: open ? t.fill : colors.border, borderRadius: 12 }}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={onPress} style={{ padding: 10, gap: 4 }}>
+          <T s={14} w="m">
+            {topic.title}
+          </T>
+          {topic.concepts.length > 0 && (
+            <T s={13} c={colors.muted}>
+              {topic.concepts.join(' · ')}
+            </T>
+          )}
+        </Pressable>
+        {open && (
+          <View style={{ padding: 10, paddingTop: 0, gap: 8 }}>
+            {links.length === 0 && (
+              <T s={13} c={colors.muted}>
+                Bu konu için ayrı bir bağlantı yazılmamış.
+              </T>
+            )}
+            {links.map((l, i) => (
+              <T key={i} s={13}>
+                <T s={13} w="m">
+                  {title(l.source)}
+                </T>
+                <T s={13} c={t.ink}>
+                  {'  '}
+                  {l.label}
+                  {'  →  '}
+                </T>
+                <T s={13} w="m">
+                  {title(l.target)}
+                </T>
+              </T>
+            ))}
+            <View style={styles.wrap}>
+              <Button title="Bu konudan test" icon="quiz" kind="soft" tint={tint} small onPress={() => router.push({ pathname: '/ders/[id]/test', params: { id: courseId, topics: topic.topic_id } })} />
+              <Button title="Konuyu sor" icon="chat" kind="soft" tint={tint} small onPress={() => router.push({ pathname: '/ders/[id]/sor', params: { id: courseId, q: `${topic.title} konusunu anlat` } })} />
+            </View>
+          </View>
+        )}
+      </View>
+    </View>
   );
 }

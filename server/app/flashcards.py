@@ -1,26 +1,21 @@
 """Konu başına flashcard üretimi, tekrar takvimi ve yanlış konuların kartlarını öne alma."""
 
-import logging
-import threading
 import time
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Callable
 
 import psycopg
 from pydantic import BaseModel, Field
 
-from .db import connect
-from .llm import LLMError, parse
+from .llm import parse
 from .quiz import Excerpt
-
-log = logging.getLogger(__name__)
+from .usage import ai_credit
 
 LEARNED_STREAK = 3          # Üst üste 3 kez "Biliyorum" denen kart öğrenilmiş sayılır.
 INTERVAL_DAYS = {1: 1, 2: 3, 3: 7}  # Biliyorum serisine göre bir sonraki tekrar.
 AGAIN_MINUTES = 10          # "Tekrar göster" denen kart kısa süre sonra yine gelir.
-TOPICS_PER_CALL = 6         # Az istek harcamak için konuları gruplar.
-EXCERPTS_PER_TOPIC = 4
+TOPICS_PER_CALL = 10         # Az istek harcamak için konuları gruplar.
+EXCERPTS_PER_TOPIC = 3
 BATCH_PAUSE = 4.0           # Saniye; çağrılar arasında bekleme.
 
 SYSTEM = (
@@ -98,18 +93,19 @@ def validate(gen: GenCards, numbered: list[tuple[TopicGroup, Excerpt]], per_topi
 
 def generate_cards(groups: list[TopicGroup]) -> list[NewCard]:
     prompt, numbered = build_prompt(groups)
-    return validate(parse(prompt, GenCards, system=SYSTEM, effort="medium"), numbered)
+    return validate(parse(prompt, GenCards, system=SYSTEM, effort="low"), numbered)
 
 
 # --- Veritabanı -----------------------------------------------------------
 
 
-def topics_without_cards(conn: psycopg.Connection, course_id: str, user_id: str) -> list[tuple[str, str]]:
+def topics_without_cards(conn: psycopg.Connection, course_id: str, user_id: str, topic_ids: list[str] | None = None) -> list[tuple[str, str]]:
     rows = conn.execute(
         "select t.id, t.title from topics t where t.course_id = %s and t.user_id = %s "
         "and not exists (select 1 from flashcards f where f.topic_id = t.id) "
-        "and exists (select 1 from chunks c where c.topic_id = t.id) order by t.position",
-        (course_id, user_id),
+        "and exists (select 1 from chunks c where c.topic_id = t.id) "
+        "and (%s::uuid[] is null or t.id = any(%s::uuid[])) order by t.position",
+        (course_id, user_id, topic_ids, topic_ids),
     ).fetchall()
     return [(str(r["id"]), r["title"]) for r in rows]
 
@@ -135,61 +131,22 @@ def insert_cards(conn: psycopg.Connection, course_id: str, user_id: str, cards: 
             )
 
 
-# --- Arka plan üretimi ----------------------------------------------------
-
-_lock = threading.Lock()
-_jobs: dict[str, dict] = {}  # course_id -> {"running": bool, "error": str | None}
+# --- Üretim -----------------------------------------------------------------
 
 
-def job_status(course_id: str) -> dict:
-    with _lock:
-        return dict(_jobs.get(course_id, {"running": False, "error": None}))
-
-
-def start_job(course_id: str) -> bool:
-    """Aynı ders için ikinci bir üretim başlamasın; başladıysa True döner."""
-    with _lock:
-        if _jobs.get(course_id, {}).get("running"):
-            return False
-        _jobs[course_id] = {"running": True, "error": None}
-        return True
-
-
-def cancel_job(course_id: str) -> None:
-    with _lock:
-        _jobs.pop(course_id, None)
-
-
-def run_generation(
-    database_url: str,
-    course_id: str,
-    user_id: str,
-    gen_fn: Callable[[list[TopicGroup]], list[NewCard]] | None = None,
-    claimed: bool = False,
-) -> None:
-    """Kartı olmayan konular için kart üretir. Öğrenci isteyince çalışır."""
-    if not claimed and not start_job(course_id):
-        return
-    gen_fn = gen_fn or generate_cards
-    error = None
-    try:
-        with connect(database_url) as conn:
-            todo = topics_without_cards(conn, course_id, user_id)
-            for i in range(0, len(todo), TOPICS_PER_CALL):
-                if i:
-                    time.sleep(BATCH_PAUSE)
-                groups = [TopicGroup(tid, title, topic_excerpts(conn, tid)) for tid, title in todo[i : i + TOPICS_PER_CALL]]
-                groups = [g for g in groups if g.excerpts]
-                if groups:
-                    insert_cards(conn, course_id, user_id, gen_fn(groups))
-    except LLMError as e:
-        error = str(e)
-    except Exception:
-        log.exception("Kartlar üretilemedi: %s", course_id)
-        error = "Kartlar üretilirken bir hata oluştu. Tekrar deneyin."
-    finally:
-        with _lock:
-            _jobs[course_id] = {"running": False, "error": error}
+def generate_for_topics(conn: psycopg.Connection, course_id: str, user_id: str, topic_ids: list[str] | None = None) -> int:
+    """Seçilen konulardan (seçilmezse hepsinden) kartı olmayanlara kart üretir; konu sayısını döner."""
+    todo = topics_without_cards(conn, course_id, user_id, topic_ids)
+    for i in range(0, len(todo), TOPICS_PER_CALL):
+        if i:
+            time.sleep(BATCH_PAUSE)
+        groups = [TopicGroup(tid, title, topic_excerpts(conn, tid)) for tid, title in todo[i : i + TOPICS_PER_CALL]]
+        groups = [g for g in groups if g.excerpts]
+        if groups:
+            with ai_credit(conn, user_id):
+                cards = generate_cards(groups)
+            insert_cards(conn, course_id, user_id, cards)
+    return len(todo)
 
 
 # --- Tekrar ---------------------------------------------------------------

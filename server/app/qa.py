@@ -68,7 +68,7 @@ def build_prompt(question: str, hits: list[Hit], course_name: str, history: list
 
 
 def answer(question: str, hits: list[Hit], course_name: str = "", history: list[Turn] | None = None) -> Answer:
-    return to_answer(parse(build_prompt(question, hits, course_name, history or []), LLMAnswer, system=SYSTEM), hits)
+    return to_answer(parse(build_prompt(question, hits, course_name, history or []), LLMAnswer, system=SYSTEM, effort="low"), hits)
 
 
 def _norm(text: str) -> str:

@@ -44,6 +44,14 @@ export default function TestEkrani() {
     }
   }
 
+  async function hint(q: QuizQuestion) {
+    try {
+      replace(await api.hint(quizId, q.id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'İpucu alınamadı.');
+    }
+  }
+
   async function flag(q: QuizQuestion) {
     try {
       replace(await api.flagQuestion(quizId, q.id));
@@ -67,7 +75,12 @@ export default function TestEkrani() {
     router.push({ pathname: '/kaynak/[docId]', params: { docId: s.document_id, page: String(s.page) } });
   }
 
-  const back = () => (quiz ? router.replace({ pathname: '/ders/[id]', params: { id: quiz.course_id } }) : router.replace('/derslerim'));
+  const planned = !!quiz && quiz.purpose !== 'serbest';
+  const back = () =>
+    planned && quiz.day_id
+      ? router.dismissTo({ pathname: '/ders/[id]/bugun', params: { id: quiz.course_id, day: quiz.day_id } })
+      : backToCourse();
+  const backToCourse = () => (quiz ? router.replace({ pathname: '/ders/[id]', params: { id: quiz.course_id } }) : router.replace('/derslerim'));
 
   if (!quiz) {
     return (
@@ -97,7 +110,7 @@ export default function TestEkrani() {
 
   return (
     <Focus
-      title={study ? 'Çalışma modu' : 'Sınav modu'}
+      title={{ serbest: study ? 'Çalışma modu' : 'Sınav modu', gun: 'Günün testi', tekrar: 'Tekrar testi' }[quiz.purpose]}
       right={
         <T w="m" c={colors.muted}>
           {index + 1}/{total}
@@ -109,7 +122,7 @@ export default function TestEkrani() {
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <Button title="Önceki" kind="soft" onPress={() => setIndex(index - 1)} disabled={index === 0} />
           {last ? (
-            <Button title={blanks > 0 ? `Bitir (${blanks} boş)` : 'Testi bitir'} onPress={finish} busy={busy} style={{ flex: 1 }} />
+            <Button title={blanks > 0 ? (planned ? `${blanks} soru daha var` : `Bitir (${blanks} boş)`) : 'Testi bitir'} onPress={finish} busy={busy} disabled={planned && blanks > 0} style={{ flex: 1 }} />
           ) : (
             <Button title="Sonraki" onPress={() => setIndex(index + 1)} style={{ flex: 1 }} />
           )}
@@ -117,11 +130,12 @@ export default function TestEkrani() {
       }
     >
       <View style={{ gap: 14, paddingTop: 8 }}>
-        {q.topic_title && (
-          <T s={13} w="m" c={colors.primary}>
+        <View style={styles.row}>
+          <T s={13} w="m" c={colors.primary} style={{ flex: 1 }}>
             {q.topic_title}
           </T>
-        )}
+          <Tag tint={difficultyTint[q.difficulty]} label={difficultyLabel[q.difficulty]} />
+        </View>
         <T s={19} w="m" style={{ lineHeight: 28 }}>
           {q.stem}
         </T>
@@ -134,6 +148,17 @@ export default function TestEkrani() {
           <T w="b" c={q.chosen_index === q.correct_index ? tints.yesil.ink : tints.pembe.ink}>
             {q.chosen_index === q.correct_index ? 'Doğru!' : `Doğru cevap ${LETTERS[q.correct_index!]}`}
           </T>
+        )}
+        {q.hint_used && q.hint && (
+          <Card tint="mor" style={{ gap: 4 }}>
+            <T w="m" c={tints.mor.ink}>
+              İpucu
+            </T>
+            <T style={{ lineHeight: 23 }}>{q.hint}</T>
+          </Card>
+        )}
+        {study && q.has_hint && !q.hint_used && q.chosen_index === null && !q.flagged && (
+          <Button title="İpucu al" icon="spark" kind="soft" small onPress={() => hint(q)} style={{ alignSelf: 'flex-start' }} />
         )}
         {revealed && <Explanation q={q} onSource={openSource} />}
         <ErrorNote text={error} />
@@ -166,12 +191,15 @@ export default function TestEkrani() {
               );
             })}
           </View>
-          {!last && blanks > 0 && <Button title={`Testi şimdi bitir (${blanks} boş)`} kind="soft" small onPress={finish} busy={busy} />}
+          {!planned && !last && blanks > 0 && <Button title={`Testi şimdi bitir (${blanks} boş)`} kind="soft" small onPress={finish} busy={busy} />}
         </Accordion>
       </View>
     </Focus>
   );
 }
+
+const difficultyLabel = { kolay: 'Kolay', orta: 'Orta', zor: 'Zor' };
+const difficultyTint = { kolay: 'yesil', orta: 'mavi', zor: 'pembe' } as const;
 
 type OptState = 'idle' | 'chosen' | 'correct' | 'wrong';
 
@@ -254,8 +282,14 @@ function Results({ quiz, onBack, onSource, onRetry }: { quiz: Quiz; onBack: () =
           </T>
         )}
         <View style={[styles.wrap, { justifyContent: 'center' }]}>
-          {weakTopics.length > 0 && <Button title="Yanlış konulardan yeni test" onPress={() => onRetry(weakTopics)} />}
-          <Button title="Derse dön" kind="soft" onPress={onBack} />
+          {quiz.purpose !== 'serbest' && quiz.day_id ? (
+            <Button title={quiz.purpose === 'tekrar' ? 'Günün çalışmasına geç' : 'Günü tamamla'} onPress={onBack} />
+          ) : (
+            <>
+              {weakTopics.length > 0 && <Button title="Yanlış konulardan yeni test" onPress={() => onRetry(weakTopics)} />}
+              <Button title="Derse dön" kind="soft" onPress={onBack} />
+            </>
+          )}
         </View>
       </Card>
 
@@ -263,7 +297,7 @@ function Results({ quiz, onBack, onSource, onRetry }: { quiz: Quiz; onBack: () =
         const ok = q.chosen_index === q.correct_index;
         const [tint, label] = q.flagged ? (['mavi', 'Sayılmadı'] as const) : q.chosen_index === null ? (['mavi', 'Boş'] as const) : ok ? (['yesil', 'Doğru'] as const) : (['pembe', 'Yanlış'] as const);
         return (
-          <Accordion key={q.id} title={`${i + 1}. ${q.stem}`} subtitle={q.topic_title ?? undefined} right={<Tag tint={tint} label={label} />}>
+          <Accordion key={q.id} title={`${i + 1}. ${q.stem}`} subtitle={[q.topic_title, difficultyLabel[q.difficulty], q.hint_used && 'ipucu alındı'].filter(Boolean).join(' · ')} right={<Tag tint={tint} label={label} />}>
             {q.options.map((o, j) => (
               <T key={j} s={14} w={j === q.correct_index ? 'm' : 'n'} c={j === q.correct_index ? tints.yesil.ink : j === q.chosen_index ? tints.pembe.ink : colors.text}>
                 {LETTERS[j]}) {o}

@@ -2,19 +2,25 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { Preparing } from '../../../../components/jobs';
+import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
 import { Button, Card, ErrorNote, Focus, Loading, T, Tag, styles } from '../../../../components/ui';
 import { NetworkError, api } from '../../../../lib/api';
 import { applyLocal, cachedCards, dueNow, pendingReviews, refreshCards, reviewOffline } from '../../../../lib/offline';
+import { useJob } from '../../../../lib/jobs';
 import { scheduleNextReminder } from '../../../../lib/reminders';
 import { useBack } from '../../../../lib/nav';
 import { colors, tints } from '../../../../lib/theme';
-import type { CourseProgress, OfflineCard } from '../../../../lib/types';
+import type { CourseDetail, CourseProgress, OfflineCard } from '../../../../lib/types';
 
 export default function Kartlar() {
   const { id, topics } = useLocalSearchParams<{ id: string; topics?: string }>();
   const router = useRouter();
   const back = useBack(id);
-  const topicIds = topics ? topics.split(',') : undefined;
+  // Çalışılacak konular; null ise önce kaynak seçilir.
+  const [chosen, setChosen] = useState<string[] | null>(topics ? topics.split(',') : null);
+  const [selected, setSelected] = useState<string[] | null>(null);
+  const [course, setCourse] = useState<CourseDetail | null>(null);
   const [progress, setProgress] = useState<CourseProgress | null>(null);
   const [queue, setQueue] = useState<OfflineCard[] | null>(null);
   const [offline, setOffline] = useState<{ savedAt: string | null; pending: number } | null>(null);
@@ -26,8 +32,10 @@ export default function Kartlar() {
   const load = useCallback(async () => {
     try {
       const cards = await refreshCards(id); // bekleyen çevrimdışı tekrarları da gönderir
-      setProgress(await api.progress(id));
-      setQueue(dueNow(cards, topicIds));
+      const [p, c] = await Promise.all([api.progress(id), api.course(id)]);
+      setProgress(p);
+      setCourse(c);
+      setQueue(dueNow(cards, chosen ?? undefined));
       setOffline(null);
       setShowBack(false);
     } catch (e) {
@@ -37,38 +45,27 @@ export default function Kartlar() {
       }
       // İnternet yok: cihazda saklanan kartlarla devam et.
       const { cards, savedAt } = await cachedCards(id);
-      const due = dueNow(cards, topicIds);
+      const due = dueNow(cards, chosen ?? undefined);
       setOffline({ savedAt, pending: (await pendingReviews()).length });
       setProgress({ topics: [], weak: [], cards: { total: cards.length, learned: 0, due: due.length, running: false, error: null } });
       setQueue(due);
       setShowBack(false);
     }
-    // topics dizgesi değişmedikçe yeniden yükleme
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, topics]);
+  }, [id, chosen]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  // Kartlar hazırlanırken birkaç saniyede bir yenile.
-  const running = !!progress?.cards.running;
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(load, 4000);
-    return () => clearInterval(timer);
-  }, [running, load]);
-
-  async function generate() {
-    setError(null);
-    try {
-      const r = await api.generateCards(id);
-      if (!r.started && r.message) setNote(r.message);
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Kartlar oluşturulamadı.');
-    }
-  }
+  const pick = selected ?? course?.topics.map((t) => t.id) ?? [];
+  const stat = (progress?.topics ?? []).filter((t) => pick.includes(t.id));
+  const due = stat.reduce((n, t) => n + t.due, 0);
+  const missing = stat.filter((t) => t.cards === 0).length;
+  // Kart hazırlanınca aynı seçimle çalışmaya geçilir.
+  const job = useJob(id, 'kart', (done) => {
+    if (done.result?.added === 0) setNote('Seçtiğin konuların kartları zaten hazır.');
+    setChosen(done.params.topic_ids ?? pick);
+  });
 
   async function answer(known: boolean) {
     if (!queue?.length) return;
@@ -105,7 +102,9 @@ export default function Kartlar() {
     }
   }
 
-  const card = queue?.[0];
+  // Çevrimdışıyken ve konu seçiliyken doğrudan çalışılır.
+  const choosing = !offline && !chosen;
+  const card = choosing ? undefined : queue?.[0];
   const finished = done.known;
   const total = finished + (queue?.length ?? 0);
 
@@ -133,7 +132,7 @@ export default function Kartlar() {
         ))
       }
     >
-      <ErrorNote text={error} />
+      <ErrorNote text={error ?? job.error} />
       {offline && (
         <Card tint="mavi" style={{ padding: 12, gap: 2 }}>
           <T s={14} w="m" c={tints.mavi.ink}>
@@ -181,26 +180,33 @@ export default function Kartlar() {
             </>
           )}
         </Pressable>
-      ) : progress.cards.total === 0 ? (
-        offline ? (
-          <T>Bu ders için cihazda kayıtlı kart yok. İnternete bağlanıp bu ekranı bir kez açınca kartlar cihaza indirilir.</T>
-        ) : running ? (
-          <Loading text="Her konu için kartlar yazılıyor. Bu birkaç dakika sürebilir; bu ekrandan çıkabilirsin." />
-        ) : (
-          <Card tint="mavi" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
-            <T s={18} w="b" style={{ textAlign: 'center' }}>
-              {progress.cards.error ? 'Kartlar hazırlanamadı' : 'Bu dersin kartlarını hazırlayalım'}
+      ) : offline && progress.cards.total === 0 ? (
+        <T>Bu ders için cihazda kayıtlı kart yok. İnternete bağlanıp bu ekranı bir kez açınca kartlar cihaza indirilir.</T>
+      ) : choosing ? (
+        <>
+          {job.busy && <Preparing text="Seçtiğin konuların kartları yazılıyor." onLeave={back} />}
+          <Card style={{ gap: 12 }}>
+            <T s={17} w="b">
+              Hangi kaynakların kartları?
             </T>
-            <T c={colors.muted} style={{ textAlign: 'center' }}>
-              {progress.cards.error ?? 'Her konudan 4-7 kart çıkar. Bildiklerin seyrek, zorlandıkların sık gelir.'}
+            <TopicPicker groups={groupBySource(course!)} selected={pick} onChange={setSelected} />
+            <T s={14} c={colors.muted}>
+              {pick.length === 0
+                ? 'En az bir konu seç.'
+                : [due ? `${due} kart tekrar bekliyor` : missing < stat.length ? 'Bekleyen kart yok' : null, missing ? `${missing} konunun kartı henüz yok` : null].filter(Boolean).join(' · ')}
             </T>
-            <Button title={progress.cards.error ? 'Tekrar dene' : 'Kartları oluştur'} onPress={generate} />
+            <View style={styles.wrap}>
+              {due > 0 && <Button title={`${due} kartı çalış`} icon="cards" tint="mavi" onPress={() => setChosen(pick)} />}
+              {missing > 0 && !job.busy && (
+                <Button title={`${missing} konu için kart oluştur`} icon="spark" kind={due ? 'soft' : 'primary'} tint="mavi" onPress={() => job.run({ topic_ids: pick })} />
+              )}
+            </View>
           </Card>
-        )
+        </>
       ) : (
         <Card tint="yesil" style={{ alignItems: 'center', padding: 28, gap: 14 }}>
           <T s={20} w="b">
-            {done.known + done.again > 0 ? 'Bugünlük bu kadar!' : 'Şu an bekleyen kart yok'}
+            {done.known + done.again > 0 ? 'Bugünlük bu kadar!' : 'Bu seçimde bekleyen kart yok'}
           </T>
           {done.known + done.again > 0 && (
             <T style={{ textAlign: 'center' }}>
@@ -212,7 +218,17 @@ export default function Kartlar() {
           </T>
           <View style={[styles.wrap, { justifyContent: 'center' }]}>
             <Button title="Derse dön" tint="yesil" onPress={back} />
-            {!offline && !running && <Button title="Yeni konular için kart" kind="plain" onPress={generate} />}
+            {!offline && (
+              <Button
+                title="Kaynak seç, kart oluştur"
+                kind="soft"
+                tint="mavi"
+                onPress={() => {
+                  setSelected(chosen);
+                  setChosen(null);
+                }}
+              />
+            )}
           </View>
         </Card>
       )}

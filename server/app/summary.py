@@ -1,16 +1,13 @@
-"""Dosya özeti ve ders kavram haritası üretimi."""
-
-import re
+"""Kaynak özeti ve ders kavram haritası üretimi."""
 
 import psycopg
 from pydantic import BaseModel, Field
 
 from .llm import parse
 
-DOC_BUDGET = 60_000   # özet için modele gönderilen en fazla karakter
-MAP_PER_TOPIC = 2_500
-MAX_NODES = 24
-MAX_EDGES = 40
+TEXT_BUDGET = 120_000  # modele gönderilen en fazla karakter
+MAX_GROUPS = 7
+MAX_LINKS = 20
 
 SUMMARY_SYSTEM = (
     "Sen alanında uzman, konuyu öğrenciye sadeleştirerek anlatan bir öğretmensin. Verilen sayfalardan önce bunun hangi "
@@ -24,55 +21,66 @@ SUMMARY_SYSTEM = (
 )
 
 MAP_SYSTEM = (
-    "Sen bir dersin konuları arasındaki ilişkileri kavram haritası olarak çıkaran bir eğitim asistanısın. "
-    "Yalnızca verilen materyale dayan. Düğümler konular ve en önemli kavramlardır; kenarlar aralarındaki "
-    "ilişkiyi kısa bir fiil ya da ifadeyle anlatır (ör. 'kullanır', 'özel durumudur', 'iyileştirir'). "
-    "Etiketleri Türkçe ve kısa (en fazla 4 kelime) yaz."
+    "Sen bir dersin yapısını öğrenciye tek bakışta gösteren kavram haritası hazırlayan bir eğitim asistanısın. "
+    "Konuları anlamca yakın birkaç ana başlıkta toplarsın, her konunun en önemli kavramlarını ve konular arasındaki "
+    "gerçekten önemli ilişkileri yazarsın. Yalnızca verilen materyale dayan. Türkçe ve kısa yaz."
 )
+
+LENGTHS = {
+    "kisa": "Kısa özet: her bölümün text alanı 1-2 cümle, extra yalnız çok gerekliyse; en fazla 6 önemli nokta ve 6 kavram.",
+    "orta": "Orta uzunlukta özet: her bölümün text alanı 3-6 cümle, extra 1-3 cümle; 5-10 önemli nokta ve 5-12 kavram.",
+    "uzun": "Ayrıntılı özet: her bölümün text alanı 8-12 cümle, adımlar ve koşullarla; extra bir örnek içersin; 10-15 önemli nokta ve 10-18 kavram.",
+}
 
 
 class KeyPoint(BaseModel):
     text: str
+    source: int = Field(default=1, description="Kaynak numarası")
     page: int
 
 
 class Concept(BaseModel):
     name: str
     definition: str = Field(description="1-2 cümlelik tanım")
+    source: int = Field(default=1, description="Kaynak numarası")
     page: int
 
 
 class Section(BaseModel):
     title: str = Field(description="Konu başlığı")
+    source: int = Field(default=1, description="Kaynak numarası")
     page: int = Field(description="Konunun başladığı sayfa")
-    text: str = Field(description="Kaynağa göre konu anlatımı, 3-6 cümle")
-    extra: str = Field(default="", description="Kaynakta olmayan genel bilgiyle ek açıklama, 1-3 cümle")
+    text: str = Field(description="Kaynağa göre konu anlatımı")
+    extra: str = Field(default="", description="Kaynakta olmayan genel bilgiyle ek açıklama")
 
 
 class DocSummary(BaseModel):
     course: str = Field(default="", description="Kaynağın ait olduğu ders ve ana konusu, ör. 'Yapay Zeka: arama algoritmaları'")
-    summary: str = Field(description="Dosyanın 3-4 cümlelik genel özeti")
-    sections: list[Section] = Field(default=[], description="İşlenen konular, sayfa sırasıyla")
-    key_points: list[KeyPoint] = Field(description="5-10 önemli nokta")
-    concepts: list[Concept] = Field(description="5-12 temel kavram")
+    summary: str = Field(description="Kaynakların 3-4 cümlelik genel özeti")
+    sections: list[Section] = Field(default=[], description="İşlenen konular, anlatım sırasıyla")
+    key_points: list[KeyPoint] = Field(description="Önemli noktalar")
+    concepts: list[Concept] = Field(description="Temel kavramlar")
 
 
-class MapNode(BaseModel):
-    id: str = Field(description="Kısa benzersiz kimlik, ör. k1")
-    label: str
-    kind: str = Field(description="'konu' ya da 'kavram'")
-    topic: int | None = Field(default=None, description="Konu düğümüyse konunun numarası")
+class MapTopic(BaseModel):
+    topic: int = Field(description="Konu numarası")
+    concepts: list[str] = Field(default=[], description="Konunun en önemli 2-4 kavramı, her biri en fazla 4 kelime")
 
 
-class MapEdge(BaseModel):
-    source: str
-    target: str
-    label: str
+class MapGroup(BaseModel):
+    title: str = Field(description="Ana başlık, en fazla 4 kelime")
+    topics: list[MapTopic]
+
+
+class MapLink(BaseModel):
+    source: int = Field(description="Konu numarası")
+    target: int = Field(description="Konu numarası")
+    label: str = Field(description="İlişki: 'kullanır', 'özel durumudur' gibi, en fazla 4 kelime")
 
 
 class ConceptMap(BaseModel):
-    nodes: list[MapNode]
-    edges: list[MapEdge]
+    groups: list[MapGroup]
+    links: list[MapLink] = []
 
 
 def _sample(rows: list[dict], budget: int) -> list[dict]:
@@ -85,101 +93,121 @@ def _sample(rows: list[dict], budget: int) -> list[dict]:
     return [rows[int(i * step)] for i in range(keep)]
 
 
-def summarize_document(conn: psycopg.Connection, doc_id: str, file_name: str, page_count: int) -> dict:
-    rows = conn.execute(
-        "select page, content from chunks where document_id = %s order by page, id", (doc_id,)
-    ).fetchall()
-    if not rows:
-        raise ValueError("Bu dosyada özetlenecek metin yok.")
-    body = "\n\n".join(f"[Sayfa {r['page']}]\n{r['content']}" for r in _sample(rows, DOC_BUDGET))
+def summarize(conn: psycopg.Connection, docs: list[dict], length: str = "orta") -> dict:
+    """Bir ya da daha çok kaynağın tek özeti. docs: {"id", "file_name", "page_count"}."""
+    parts = []
+    for i, d in enumerate(docs, start=1):
+        rows = conn.execute("select page, content from chunks where document_id = %s order by page, id", (d["id"],)).fetchall()
+        body = "\n\n".join(f"[Sayfa {r['page']}]\n{r['content']}" for r in _sample(rows, TEXT_BUDGET // len(docs)))
+        if body:
+            parts.append(f"### Kaynak {i}: {d['file_name']}\n\n{body}")
+    if not parts:
+        raise ValueError("Bu kaynaklarda özetlenecek metin yok.")
+    many = (
+        " Kaynakları ayrı ayrı değil, tek bir bütün olarak özetle: aynı konu birden çok kaynakta geçiyorsa tek bölümde birleştir. "
+        "Her bölümde, noktada ve kavramda dayandığı kaynağın numarasını (source) ve sayfasını yaz."
+        if len(parts) > 1
+        else ""
+    )
     result = parse(
-        f"'{file_name}' dosyasının sayfaları:\n\n{body}\n\nBu dosyanın konu konu özetini, önemli noktalarını ve temel kavramlarını çıkar.",
+        "\n\n".join(parts) + f"\n\nKonu konu özeti, önemli noktaları ve temel kavramları çıkar.{many}\n{LENGTHS[length]}",
         DocSummary,
         system=SUMMARY_SYSTEM,
         effort="high",
     )
-    valid = range(1, (page_count or 10_000) + 1)
+
+    def ref(source: int, page: int) -> dict | None:
+        if not 1 <= source <= len(docs) or not 1 <= page <= (docs[source - 1]["page_count"] or 10_000):
+            return None
+        return {"document_id": str(docs[source - 1]["id"]), "page": page}
+
     seen: set[str] = set()
     concepts = []
     for c in result.concepts:
         key = c.name.strip().lower()
-        if key and key not in seen and c.page in valid:
+        if key and key not in seen and (r := ref(c.source, c.page)):
             seen.add(key)
-            concepts.append({"name": c.name.strip(), "definition": c.definition.strip(), "page": c.page})
+            concepts.append({"name": c.name.strip(), "definition": c.definition.strip(), **r})
     return {
         "course": result.course.strip(),
         "summary": result.summary.strip(),
         "sections": [
-            {"title": s.title.strip(), "page": s.page, "text": s.text.strip(), "extra": s.extra.strip()}
+            {"title": s.title.strip(), "text": s.text.strip(), "extra": s.extra.strip(), **r}
             for s in result.sections
-            if s.text.strip() and s.page in valid
+            if s.text.strip() and (r := ref(s.source, s.page))
         ],
-        "key_points": [{"text": k.text.strip(), "page": k.page} for k in result.key_points if k.text.strip() and k.page in valid][:12],
-        "concepts": concepts[:15],
+        "key_points": [{"text": k.text.strip(), **r} for k in result.key_points if k.text.strip() and (r := ref(k.source, k.page))][:16],
+        "concepts": concepts[:20],
     }
 
 
-def _slug(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip().lower())
-
-
-def build_concept_map(conn: psycopg.Connection, course_id: str, user_id: str) -> dict:
+def build_concept_map(conn: psycopg.Connection, course_id: str, user_id: str, topic_ids: list[str] | None = None) -> dict:
     topics = conn.execute(
-        "select id, title from topics t where course_id = %s and user_id = %s "
+        "select id::text as id, title from topics t where course_id = %s and user_id = %s and (%s::uuid[] is null or id = any(%s::uuid[])) "
         "and exists (select 1 from chunks c where c.topic_id = t.id) order by position",
-        (course_id, user_id),
+        (course_id, user_id, topic_ids, topic_ids),
     ).fetchall()
     if len(topics) < 2:
-        raise ValueError("Kavram haritası için en az iki konu gerekir. Önce dosya yükleyin.")
+        raise ValueError("Kavram haritası için en az iki konu gerekir.")
+    per_topic = min(2_500, TEXT_BUDGET // len(topics))
     sections = []
     for i, t in enumerate(topics, start=1):
-        chunks = conn.execute("select content from chunks where topic_id = %s order by page, id", (t["id"],)).fetchall()
-        text, used = [], 0
-        for c in chunks:
-            if used >= MAP_PER_TOPIC:
-                break
-            text.append(c["content"][: MAP_PER_TOPIC - used])
-            used += len(text[-1])
-        sections.append(f"### Konu {i}: {t['title']}\n" + "\n".join(text))
+        row = conn.execute("select string_agg(content, E'\\n' order by page, id) as text from chunks where topic_id = %s", (t["id"],)).fetchone()
+        sections.append(f"### Konu {i}: {t['title']}\n{(row['text'] or '')[:per_topic]}")
     result = parse(
         "\n\n".join(sections)
-        + f"\n\nBu dersin kavram haritasını çıkar: her konu için bir 'konu' düğümü (topic alanına konu numarasını yaz), "
-        f"konuların en önemli 1-2 kavramı için 'kavram' düğümleri ve aralarındaki ilişkiler. En fazla {MAX_NODES} düğüm.",
+        + f"\n\nBu {len(topics)} konuyu 3 ile {MAX_GROUPS} arası ana başlıkta topla; her konu tam olarak bir başlıkta olsun. "
+        f"Farklı konular arasındaki en önemli ilişkileri de yaz (en fazla {MAX_LINKS}).",
         ConceptMap,
         system=MAP_SYSTEM,
-        effort="medium",
+        effort="low",
     )
-    return clean_map(result, [(str(t["id"]), t["title"]) for t in topics])
+    return clean_map(result, topics)
 
 
-def clean_map(result: ConceptMap, topics: list[tuple[str, str]]) -> dict:
-    """Konu düğümlerini gerçek konulara bağlar, geçersiz ve tekrarlanan düğüm/kenarları atar."""
-    nodes: list[dict] = []
-    ids: dict[str, str] = {}  # modelin kimliği -> bizim kimliğimiz
-    labels: set[str] = set()
-    for i, (tid, title) in enumerate(topics, start=1):
-        nodes.append({"id": f"t{i}", "label": title, "kind": "konu", "topic_id": tid})
-        labels.add(_slug(title))
-    for n in result.nodes:
-        if n.kind == "konu" and n.topic and 1 <= n.topic <= len(topics):
-            ids[n.id] = f"t{n.topic}"
-            continue
-        label = n.label.strip()
-        if not label or _slug(label) in labels or len(nodes) >= MAX_NODES:
-            # Aynı adlı düğüm varsa ona bağla.
-            match = next((x["id"] for x in nodes if _slug(x["label"]) == _slug(label)), None)
-            if match:
-                ids[n.id] = match
-            continue
-        new_id = f"c{len(nodes) + 1}"
-        nodes.append({"id": new_id, "label": label, "kind": "kavram", "topic_id": None})
-        labels.add(_slug(label))
-        ids[n.id] = new_id
-    edges, seen = [], set()
-    for e in result.edges:
-        a, b = ids.get(e.source), ids.get(e.target)
-        if not a or not b or a == b or (a, b) in seen or len(edges) >= MAX_EDGES:
-            continue
-        seen.add((a, b))
-        edges.append({"source": a, "target": b, "label": e.label.strip()[:40]})
-    return {"nodes": nodes, "edges": edges}
+def clean_map(result: ConceptMap, topics: list[dict]) -> dict:
+    """Numaraları gerçek konulara bağlar; tekrarları atar, modelin unuttuğu konuları "Diğer konular" başlığına koyar."""
+    groups: list[dict] = []
+    placed: set[int] = set()
+
+    def entry(n: int, concepts: list[str]) -> dict:
+        return {"topic_id": topics[n - 1]["id"], "title": topics[n - 1]["title"], "concepts": concepts}
+
+    for g in result.groups:
+        items = []
+        for t in g.topics:
+            if 1 <= t.topic <= len(topics) and t.topic not in placed:
+                placed.add(t.topic)
+                items.append(entry(t.topic, list(dict.fromkeys(c.strip()[:60] for c in t.concepts if c.strip()))[:4]))
+        if items:
+            groups.append({"title": g.title.strip() or items[0]["title"], "topics": items})
+    rest = [entry(n, []) for n in range(1, len(topics) + 1) if n not in placed]
+    if rest:
+        groups.append({"title": "Diğer konular", "topics": rest})
+    links, seen = [], set()
+    for e in result.links:
+        pair = frozenset((e.source, e.target))
+        if len(pair) == 2 and pair not in seen and all(1 <= n <= len(topics) for n in pair) and e.label.strip():
+            seen.add(pair)
+            links.append({"source": topics[e.source - 1]["id"], "target": topics[e.target - 1]["id"], "label": e.label.strip()[:60]})
+    return {"groups": groups, "links": links[:MAX_LINKS]}
+
+
+def upgrade_map(content: dict, topic_docs: dict[str, str]) -> dict:
+    """Önceki sürümün düğüm/kenar haritasını yeni düzene çevirir: konular dosyalarına göre toplanır."""
+    if "groups" in content:
+        return content
+    topics = {n["id"]: {"topic_id": n["topic_id"], "title": n["label"], "concepts": []} for n in content["nodes"] if n["kind"] == "konu" and n["topic_id"] in topic_docs}
+    concepts = {n["id"]: n["label"] for n in content["nodes"] if n["kind"] != "konu"}
+    links = []
+    for e in content["edges"]:
+        a, b = topics.get(e["source"]), topics.get(e["target"])
+        if a and b:
+            links.append({"source": a["topic_id"], "target": b["topic_id"], "label": e["label"]})
+        elif (t := a or b) and (c := concepts.get(e["target"] if a else e["source"])) and c not in t["concepts"]:
+            t["concepts"].append(c)
+    groups: dict[str, dict] = {}
+    for t in topics.values():
+        name = topic_docs[t["topic_id"]]
+        groups.setdefault(name, {"title": name.rsplit(".", 1)[0], "topics": []})["topics"].append(t)
+    return {"groups": list(groups.values()), "links": links}

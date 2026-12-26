@@ -6,6 +6,7 @@ from app import main
 from app.config import get_settings
 from app.db import connect
 
+from .conftest import run_job
 from .test_api import register
 from .test_qa import _setup_course
 
@@ -27,17 +28,21 @@ def test_guest_accounts_are_separate_and_expire(client, db_url):
 
 def test_daily_limit_per_person(client, monkeypatch):
     monkeypatch.setenv("DAILY_AI_LIMIT", "1")
+    monkeypatch.setenv("DAILY_CHAT_LIMIT", "1")
     get_settings.cache_clear()
     h, course = _setup_course(client, monkeypatch)  # yükleme 1 istek sayılır
-    r = client.post(f"/courses/{course['id']}/ask", json={"question": "A* nedir?"}, headers=h)
-    assert r.status_code == 429 and "hakkın doldu" in r.json()["detail"]
-    assert client.post(f"/courses/{course['id']}/flashcards/generate", headers=h).status_code == 429
+    assert "hakkın doldu" in run_job(client, h, course["id"], "kart")["error"]
     other = register(client, "baska@ornek.com")
     c2 = client.post("/courses", json={"name": "B"}, headers=other).json()
     from app import qa
 
     monkeypatch.setattr(qa, "parse", lambda *a, **k: qa.LLMAnswer(parts=[]))
     assert client.post(f"/courses/{c2['id']}/ask", json={"question": "A* nedir?"}, headers=other).status_code == 200
+    # Sohbet, hazırlama hakkından ayrı sayılır
+    ask = {"json": {"question": "A* nedir?"}, "headers": h}
+    assert client.post(f"/courses/{course['id']}/ask", **ask).status_code == 200
+    r = client.post(f"/courses/{course['id']}/ask", **ask)
+    assert r.status_code == 429 and "soru sorma hakkın" in r.json()["detail"]
 
 
 def test_interrupted_document_can_be_retried_without_disk(client, monkeypatch, db_url):

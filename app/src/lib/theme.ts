@@ -6,6 +6,7 @@ export const tints = {
   yesil: { bg: '#EAF7F0', line: '#CDEADB', fill: '#A3D8BD', ink: '#36735A' },
   pembe: { bg: '#FDEFF4', line: '#F8D7E3', fill: '#F2B5CB', ink: '#A04F72' },
   mor: { bg: '#F3EFFC', line: '#E0D7F6', fill: '#C6B6EE', ink: '#6A56A3' },
+  kirmizi: { bg: '#FDEEEC', line: '#F8D3CE', fill: '#F0AFA6', ink: '#A8483C' },
 } as const;
 export type Tint = keyof typeof tints;
 
@@ -16,7 +17,7 @@ export const colors = {
   muted: '#6B7191',
   border: '#ECE9F5',
   primary: '#6A56A3',
-  danger: '#A04F72',
+  danger: '#A8483C',
   success: '#36735A',
 };
 

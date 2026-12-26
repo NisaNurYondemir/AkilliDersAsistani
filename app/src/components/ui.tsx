@@ -191,9 +191,11 @@ export function Accordion({
   children,
   initial = false,
   bare,
+  tint,
 }: {
   title: string;
   subtitle?: string;
+  tint?: Tint;
   right?: ReactNode;
   left?: ReactNode;
   children: ReactNode;
@@ -202,7 +204,7 @@ export function Accordion({
 }) {
   const [open, setOpen] = useState(initial);
   return (
-    <View style={bare ? undefined : [styles.card, { padding: 0, gap: 0 }]}>
+    <View style={bare ? undefined : [styles.card, { padding: 0, gap: 0 }, tint && { backgroundColor: tints[tint].bg, borderColor: tints[tint].line }]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: left ? 10 : 0 }}>
         {left}
         <Pressable
@@ -257,13 +259,41 @@ export function Checkbox({ state, label, onPress }: { state: 'on' | 'off' | 'som
   );
 }
 
+/** Etiketli tek seçim satırı. */
+export function Choice<V extends string | number>({ label, options, value, onChange, tint = 'mor' }: { label: string; options: { id: V; label: string }[]; value: V; onChange: (v: V) => void; tint?: Tint }) {
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+      <T w="m" style={{ width: 112 }}>
+        {label}
+      </T>
+      <View style={[styles.wrap, { flexShrink: 1 }]}>
+        {options.map((o) => (
+          <Chip key={o.id} label={o.label} active={value === o.id} onPress={() => onChange(o.id)} tint={tint} />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** Kaynakta olmayan ek bilgi; her yerde aynı etiketle ayrılır. */
+export function Extra({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <View style={{ backgroundColor: tints.yesil.bg, borderRadius: 14, padding: 12, gap: 6, alignItems: 'flex-start' }}>
+      <Tag tint="yesil" label="Genel bilgi, kaynağında yok" />
+      <T style={{ lineHeight: 23 }}>{text}</T>
+    </View>
+  );
+}
+
 /** Artı/eksi düğmeli sayı seçimi. */
 export function Stepper({ value, min, max, onChange, unit, label }: { value: number; min: number; max: number; onChange: (n: number) => void; unit: string; label: string }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
       <IconButton icon="minus" label={`${label}: azalt`} disabled={value <= min} onPress={() => onChange(value - 1)} />
       <T s={17} w="b" style={{ minWidth: 64, textAlign: 'center' }}>
-        {value} {unit}
+        {value}
+        {unit.startsWith('.') ? unit : ` ${unit}`}
       </T>
       <IconButton icon="plus" label={`${label}: artır`} disabled={value >= max} onPress={() => onChange(value + 1)} />
     </View>
@@ -316,8 +346,8 @@ export function Bar({ pct, tint }: { pct: number; tint: Tint }) {
 export function ErrorNote({ text }: { text: string | null }) {
   if (!text) return null;
   return (
-    <View accessibilityRole="alert" style={{ backgroundColor: tints.pembe.bg, borderRadius: 12, padding: 12 }}>
-      <T s={14} c={tints.pembe.ink}>
+    <View accessibilityRole="alert" style={{ backgroundColor: tints.kirmizi.bg, borderRadius: 12, padding: 12 }}>
+      <T s={14} c={tints.kirmizi.ink}>
         {text}
       </T>
     </View>

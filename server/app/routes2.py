@@ -1,5 +1,5 @@
-"""2. sürüm uç noktaları: çalışma takvimi, ilerleme paneli, özet ve kavram haritası, açık uçlu sorular,
-çevrimdışı flashcard ve hatırlatmalar."""
+"""Çalışma planı ve günlük akış, ilerleme paneli, özet ve kavram haritası, açık uçlu
+sorular, çevrimdışı flashcard ve hatırlatmalar."""
 
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -10,16 +10,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from . import daily
 from . import flashcards as cards_mod
 from . import open_questions as openq
 from . import plan as plan_mod
+from . import push
 from . import quiz as quiz_mod
 from . import summary as summary_mod
 from .auth import User, get_current_user
 from .db import get_conn
 from .llm import LLMError
 from .main import _own_course, _topic_progress
-from .usage import charge_ai
+from .usage import ai_credit
 
 router = APIRouter()
 
@@ -60,22 +62,54 @@ def set_exam_date(course_id: str, body: ExamDate, user: User = Depends(get_curre
     return {"exam_date": body.exam_date}
 
 
+Length = Literal["kisa", "orta", "uzun"]
+
+
 class PlanSettings(BaseModel):
     study_days: int = Field(ge=1, le=plan_mod.MAX_DAYS)   # çalışma + test günleri
     review_days: int = Field(ge=0, le=plan_mod.MAX_DAYS)  # sondaki tekrar günleri
     topic_days: int = Field(ge=1, le=plan_mod.MAX_DAYS)   # konuların bitmesi istenen gün sayısı
     topic_ids: list[str] | None = None                    # boşsa dersin bütün konuları
+    note_length: Length = "orta"                          # günlük çalışma notunun uzunluğu
 
 
 class PlanDay(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)
     date: date
     kind: Literal["calisma", "test", "tekrar", "bos"]
     topic_ids: list[str] = Field(default=[], max_length=200)
     done: bool = False
+    missed: bool = False
 
 
 class PlanDays(BaseModel):
     days: list[PlanDay] = Field(min_length=1, max_length=plan_mod.MAX_DAYS)
+
+
+def _load_days(conn: psycopg.Connection, course_id: str, user_id: str, today: date) -> tuple[dict | None, list[dict]]:
+    """Planı okur; çalışılmadan geçen günler varsa konularını kalan günlere dağıtıp kaydeder."""
+    with conn.transaction():
+        row = conn.execute("select settings, days, notice from study_plans where course_id = %s for update", (course_id,)).fetchone()
+        if row is None:
+            return None, []
+        # Dosyası silinen konular plandan düşer. Önceki sürümün günlerinde kimlik yoktur; burada verilir.
+        alive = {t["id"] for t in _topic_progress(conn, course_id, user_id)}
+        stored = [{**d, "id": d.get("id") or str(uuid.uuid4())} for d in row["days"]]
+        days = [{**d, "topic_ids": [t for t in d["topic_ids"] if t in alive]} for d in stored]
+        days, notice = plan_mod.catch_up(days, today)
+        if notice:
+            old = row["notice"]
+            if old:  # henüz okunmamış bildirimle birleşir
+                notice = {"days": old["days"] + notice["days"], "topics": max(old["topics"], notice["topics"])}
+            row["notice"] = notice
+        if notice or stored != row["days"]:
+            conn.execute("update study_plans set days = %s, notice = %s where course_id = %s", (Jsonb(days), Jsonb(row["notice"]) if row["notice"] else None, course_id))
+    return row, days
+
+
+def current_day(days: list[dict]) -> dict | None:
+    """Sıradaki iş: bitmemiş ilk gün. Öğrenci bugünü bitirdiyse sonraki güne önden geçebilir."""
+    return next((d for d in days if not d["done"] and d["kind"] != "bos" and d["topic_ids"]), None)
 
 
 @router.get("/courses/{course_id}/plan")
@@ -87,16 +121,98 @@ def get_plan(
 ):
     _own_course(conn, course_id, user.id)
     exam = conn.execute("select exam_date from courses where id = %s", (course_id,)).fetchone()["exam_date"]
-    row = conn.execute("select settings, days from study_plans where course_id = %s", (course_id,)).fetchone()
-    # Dosyası silinen konular plandan düşer.
-    alive = {t["id"] for t in _topic_progress(conn, course_id, user.id)}
-    days = [{**d, "topic_ids": [t for t in d["topic_ids"] if t in alive]} for d in row["days"]] if row else []
+    today = _local_today(tz)
+    row, days = _load_days(conn, course_id, user.id, today)
+    now = current_day(days)
+    return {
+        "today": today.isoformat(),
+        "exam_date": exam.isoformat() if exam else None,
+        "settings": {"note_length": "orta", **row["settings"]} if row else None,
+        "days": days,
+        "current_day_id": now["id"] if now else None,
+        "notice": row["notice"] if row else None,
+    }
+
+
+@router.post("/courses/{course_id}/plan/notice/dismiss")
+def dismiss_notice(course_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    _own_course(conn, course_id, user.id)
+    conn.execute("update study_plans set notice = null where course_id = %s", (course_id,))
+    return {"notice": None}
+
+
+class NoteLength(BaseModel):
+    note_length: Length
+
+
+@router.put("/courses/{course_id}/plan/note-length")
+def set_note_length(course_id: str, body: NoteLength, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    _own_course(conn, course_id, user.id)
+    conn.execute("update study_plans set settings = settings || %s where course_id = %s", (Jsonb(body.model_dump()), course_id))
+    return body
+
+
+def _plan_day(conn: psycopg.Connection, course_id: str, user_id: str, day_id: str, tz: int) -> tuple[dict, dict, list[dict]]:
+    row, days = _load_days(conn, course_id, user_id, _local_today(tz))
+    day = next((d for d in days if d["id"] == day_id), None)
+    if row is None or day is None:
+        raise HTTPException(404, "Bu gün planda yok. Planı yenile.")
+    return row, day, days
+
+
+@router.get("/courses/{course_id}/plan/days/{day_id}")
+def get_plan_day(
+    course_id: str,
+    day_id: str,
+    tz: int = DEFAULT_TZ,
+    user: User = Depends(get_current_user),
+    conn: psycopg.Connection = Depends(get_conn),
+):
+    """Günün çalışma ekranı: tekrar, not ve test (henüz hazırlanmadıysa pack boştur)."""
+    _own_course(conn, course_id, user.id)
+    row, day, days = _plan_day(conn, course_id, user.id, day_id, tz)
+    now = current_day(days)
+    pack = daily.view(conn, course_id, day)
     return {
         "today": _local_today(tz).isoformat(),
-        "exam_date": exam.isoformat() if exam else None,
-        "settings": row["settings"] if row else None,
-        "days": days,
+        "day": day,
+        "number": days.index(day) + 1,
+        "total": len(days),
+        "note_length": row["settings"].get("note_length", "orta"),
+        "locked": not day["done"] and pack is None and now is not None and now["id"] != day_id,
+        "next_day_id": now["id"] if now and now["id"] != day_id else None,
+        "pack": pack,
     }
+
+
+@router.post("/courses/{course_id}/plan/days/{day_id}/read")
+def mark_read(course_id: str, day_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    _own_course(conn, course_id, user.id)
+    conn.execute("update day_packs set read_at = coalesce(read_at, now()) where course_id = %s and day_id::text = %s", (course_id, day_id))
+    return {"read": True}
+
+
+def prepare_day(course_id: str, day_id: str, length: str | None, user: User, conn: psycopg.Connection) -> None:
+    course = _own_course(conn, course_id, user.id)
+    row, day, days = _plan_day(conn, course_id, user.id, day_id, DEFAULT_TZ)
+    wanted = length or row["settings"].get("note_length", "orta")
+    if daily.view(conn, course_id, day):
+        if length:
+            daily.rewrite_note(conn, course, user.id, day, length)
+        return
+    now = current_day(days)
+    if now and now["id"] != day_id:
+        raise HTTPException(409, "Günler sırayla ilerler. Önce sıradaki günü bitir.")
+    daily.prepare(conn, course, user.id, day, wanted)
+
+
+def complete_day(conn: psycopg.Connection, course_id: str, day_id: str) -> None:
+    """Günün testi bitince gün tamamlanmış sayılır."""
+    with conn.transaction():
+        row = conn.execute("select days from study_plans where course_id = %s for update", (course_id,)).fetchone()
+        if row:
+            days = [{**d, "done": True} if d.get("id") == day_id else d for d in row["days"]]
+            conn.execute("update study_plans set days = %s where course_id = %s", (Jsonb(days), course_id))
 
 
 @router.post("/courses/{course_id}/plan", status_code=201)
@@ -118,7 +234,7 @@ def create_plan(
         raise HTTPException(400, str(e))
     conn.execute(
         "insert into study_plans (course_id, user_id, settings, days) values (%s, %s, %s, %s) "
-        "on conflict (course_id) do update set settings = excluded.settings, days = excluded.days, created_at = now()",
+        "on conflict (course_id) do update set settings = excluded.settings, days = excluded.days, notice = null, created_at = now()",
         (course_id, user.id, Jsonb(body.model_dump(exclude={"topic_ids"})), Jsonb(days)),
     )
     return get_plan(course_id, tz, user, conn)
@@ -250,47 +366,104 @@ def _own_document(conn: psycopg.Connection, doc_id: str, user_id: str) -> dict:
     return doc
 
 
-@router.get("/documents/{doc_id}/summary")
-def get_summary(doc_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
-    doc = _own_document(conn, doc_id, user.id)
-    row = conn.execute("select content, created_at from summaries where document_id = %s", (doc_id,)).fetchone()
-    return {"document_id": doc_id, "course_id": str(doc["course_id"]), "file_name": doc["file_name"],
-            "summary": row["content"] if row else None, "created_at": row["created_at"] if row else None}
+SUMMARY_COLS = "s.id, s.course_id, s.document_ids, s.length, s.content, s.created_at"
 
 
-@router.post("/documents/{doc_id}/summary")
-def make_summary(doc_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
-    doc = _own_document(conn, doc_id, user.id)
-    if doc["status"] != "hazir":
-        raise HTTPException(409, "Dosya henüz işlenmedi.")
-    charge_ai(conn, user.id)
-    content = _llm(summary_mod.summarize_document, conn, doc_id, doc["file_name"], doc["page_count"])
-    conn.execute(
-        "insert into summaries (document_id, user_id, content) values (%s, %s, %s) "
-        "on conflict (document_id) do update set content = excluded.content, created_at = now()",
-        (doc_id, user.id, Jsonb(content)),
-    )
-    return get_summary(doc_id, user, conn)
+class NewSummary(BaseModel):
+    document_ids: list[str] = Field(min_length=1, max_length=50)
+    length: Length = "orta"
+
+
+def _summary_view(conn: psycopg.Connection, row: dict, full: bool = True) -> dict:
+    names = conn.execute(
+        "select id::text as id, file_name from documents where id = any(%s::uuid[])", (row["document_ids"],)
+    ).fetchall()
+    by_id = {n["id"]: n["file_name"] for n in names}
+    out = {
+        "id": str(row["id"]),
+        "course_id": str(row["course_id"]),
+        "documents": [{"id": d, "file_name": by_id[d]} for d in row["document_ids"] if d in by_id],
+        "length": row["length"],
+        "created_at": row["created_at"],
+    }
+    if full:
+        # Önceki sürümün tek dosyalık özetlerinde dosya kimliği yazmaz.
+        only = row["document_ids"][0]
+        content = row["content"]
+        out["summary"] = {**content, **{k: [{"document_id": only, **x} for x in content.get(k, [])] for k in ("sections", "key_points", "concepts")}}
+    return out
+
+
+def _own_summary(conn: psycopg.Connection, summary_id: str, user_id: str) -> dict:
+    row = conn.execute(f"select {SUMMARY_COLS} from course_summaries s where s.id = %s and s.user_id = %s", (_uuid(summary_id, "Özet bulunamadı."), user_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Özet bulunamadı.")
+    return row
+
+
+@router.get("/courses/{course_id}/summaries")
+def list_summaries(course_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    _own_course(conn, course_id, user.id)
+    rows = conn.execute(f"select {SUMMARY_COLS} from course_summaries s where s.course_id = %s order by s.created_at desc", (course_id,)).fetchall()
+    return [_summary_view(conn, r, full=False) for r in rows]
+
+
+@router.get("/summaries/{summary_id}")
+def get_summary(summary_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    return _summary_view(conn, _own_summary(conn, summary_id, user.id))
+
+
+@router.delete("/summaries/{summary_id}")
+def delete_summary(summary_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    conn.execute("delete from course_summaries where id = %s", (_own_summary(conn, summary_id, user.id)["id"],))
+    return {"deleted": True}
+
+
+def create_summary(course_id: str, body: NewSummary, user: User, conn: psycopg.Connection) -> dict:
+    """Seçilen kaynakların tek özetini üretip saklar."""
+    _own_course(conn, course_id, user.id)
+    docs = [_own_document(conn, d, user.id) for d in dict.fromkeys(body.document_ids)]
+    if any(str(d["course_id"]) != course_id for d in docs):
+        raise HTTPException(404, "Dosya bulunamadı.")
+    if any(d["status"] != "hazir" for d in docs):
+        raise HTTPException(409, "Seçilen kaynaklardan biri henüz hazır değil.")
+    with ai_credit(conn, user.id):
+        content = _llm(summary_mod.summarize, conn, docs, body.length)
+    row = conn.execute(
+        "insert into course_summaries (course_id, user_id, document_ids, length, content) values (%s, %s, %s, %s, %s) returning id",
+        (course_id, user.id, Jsonb([str(d["id"]) for d in docs]), body.length, Jsonb(content)),
+    ).fetchone()
+    return get_summary(str(row["id"]), user, conn)
+
+
+class MapParams(BaseModel):
+    topic_ids: list[str] | None = None
 
 
 @router.get("/courses/{course_id}/concept-map")
 def get_concept_map(course_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     _own_course(conn, course_id, user.id)
     row = conn.execute("select content, created_at from concept_maps where course_id = %s", (course_id,)).fetchone()
-    return {"map": row["content"] if row else None, "created_at": row["created_at"] if row else None}
+    if row is None:
+        return {"map": None, "created_at": None}
+    docs = conn.execute(
+        "select distinct on (c.topic_id) c.topic_id::text as topic_id, d.file_name from chunks c join documents d on d.id = c.document_id "
+        "where c.course_id = %s and c.topic_id is not null order by c.topic_id, c.page",
+        (course_id,),
+    ).fetchall()
+    return {"map": summary_mod.upgrade_map(row["content"], {d["topic_id"]: d["file_name"] for d in docs}), "created_at": row["created_at"]}
 
 
-@router.post("/courses/{course_id}/concept-map")
-def make_concept_map(course_id: str, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+def make_concept_map(course_id: str, body: MapParams, user: User, conn: psycopg.Connection) -> None:
     _own_course(conn, course_id, user.id)
-    charge_ai(conn, user.id)
-    content = _llm(summary_mod.build_concept_map, conn, course_id, user.id)
+    topic_ids = [_uuid(t, "Geçersiz konu seçimi.") for t in body.topic_ids] if body.topic_ids else None
+    with ai_credit(conn, user.id):
+        content = _llm(summary_mod.build_concept_map, conn, course_id, user.id, topic_ids)
     conn.execute(
         "insert into concept_maps (course_id, user_id, content) values (%s, %s, %s) "
         "on conflict (course_id) do update set content = excluded.content, created_at = now()",
         (course_id, user.id, Jsonb(content)),
     )
-    return get_concept_map(course_id, user, conn)
 
 
 # --- Açık uçlu sorular ---------------------------------------------------
@@ -347,8 +520,7 @@ def _own_open(conn: psycopg.Connection, qid: str, user_id: str) -> dict:
     return row
 
 
-@router.post("/courses/{course_id}/open-questions", status_code=201)
-def create_open_question(course_id: str, body: NewOpenQuestion, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+def create_open_question(course_id: str, body: NewOpenQuestion, user: User, conn: psycopg.Connection) -> dict:
     _own_course(conn, course_id, user.id)
     topic_ids = None
     if body.topic_ids:
@@ -356,8 +528,8 @@ def create_open_question(course_id: str, body: NewOpenQuestion, user: User = Dep
     excerpts = quiz_mod.pick_excerpts(conn, course_id, user.id, topic_ids, 3)
     if not excerpts:
         raise HTTPException(400, "Soru üretecek içerik yok. Önce bu derse dosya yükleyin.")
-    charge_ai(conn, user.id)
-    q = _llm(openq.generate, excerpts)
+    with ai_credit(conn, user.id):
+        q = _llm(openq.generate, excerpts)
     row = conn.execute(
         "insert into open_questions (course_id, user_id, topic_id, chunk_id, question, reference, key_points) "
         "values (%s, %s, %s, %s, %s, %s, %s) returning id",
@@ -389,8 +561,8 @@ def answer_open_question(qid: str, body: OpenAnswer, user: User = Depends(get_cu
     answer = body.answer.strip()
     if len(answer) < 3:
         raise HTTPException(400, "Lütfen bir cevap yazın.")
-    charge_ai(conn, user.id)
-    g = _llm(openq.grade, row["question"], row["excerpt"] or "", row["reference"], row["key_points"], answer)
+    with ai_credit(conn, user.id):
+        g = _llm(openq.grade, row["question"], row["excerpt"] or "", row["reference"], row["key_points"], answer)
     conn.execute(
         "update open_questions set answer = %s, score = %s, feedback = %s, covered = %s, missing = %s, answered_at = now() where id = %s",
         (answer, g["score"], g["feedback"], Jsonb(g["covered"]), Jsonb(g["missing"]), row["id"]),
@@ -430,11 +602,6 @@ def offline_cards(course_id: str, user: User = Depends(get_current_user), conn: 
 
 
 @router.get("/me/reminder")
-def reminder(at: datetime, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
-    """Verilen zamanda tekrar bekleyecek kart sayısı (uygulama yerel bildirimin metnini buna göre kurar)."""
-    rows = conn.execute(
-        "select c.id, c.name, count(f.id) as due from courses c join flashcards f on f.course_id = c.id "
-        "where c.user_id = %s and f.known_streak < %s and f.due_at <= %s group by c.id order by due desc",
-        (user.id, cards_mod.LEARNED_STREAK, at),
-    ).fetchall()
-    return {"at": at, "total": sum(r["due"] for r in rows), "courses": [{"id": str(r["id"]), "name": r["name"], "due": r["due"]} for r in rows]}
+def reminder(at: datetime, tz: int = DEFAULT_TZ, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
+    """Verilen zamanda gösterilecek bildirim (telefon uygulaması yerel bildirimini buna göre kurar)."""
+    return {"at": at, "message": push.message(conn, user.id, (at + timedelta(minutes=tz)).date(), at)}

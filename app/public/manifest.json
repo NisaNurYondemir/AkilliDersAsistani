@@ -1,0 +1,10 @@
+{
+  "name": "Akıllı Ders Asistanı",
+  "short_name": "Ders Asistanı",
+  "lang": "tr",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FBFAFE",
+  "theme_color": "#FBFAFE",
+  "icons": [{ "src": "/icon.png", "sizes": "any", "type": "image/png" }]
+}

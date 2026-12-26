@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Ücretsiz katmanda her modelin kotası ayrıdır; biri dolunca sıradaki denenir.
     gemini_models: str = "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
     daily_ai_limit: int = 0  # kişi başı günlük yapay zeka isteği; 0 = sınırsız
+    daily_chat_limit: int = 0  # kişi başı günlük soru (sohbet); hazırlama haklarından ayrı sayılır
 
     embeddings: str = "gemini"  # gemini veya yerel (requirements-yerel.txt gerekir)
     ocr_engine: str = "auto"  # auto, tesseract, gemini veya kapali

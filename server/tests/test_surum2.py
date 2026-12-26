@@ -6,8 +6,9 @@ from app import flashcards, open_questions, plan, quiz, summary
 from app.db import connect
 from app.flashcards import NewCard
 from app.open_questions import GenOpen, Grade
-from app.summary import Concept, ConceptMap, DocSummary, KeyPoint, MapEdge, MapNode, Section
+from app.summary import Concept, ConceptMap, DocSummary, KeyPoint, MapGroup, MapLink, MapTopic, Section
 
+from .conftest import make_quiz, run_job
 from .test_api import register
 from .test_qa import _setup_course
 from .test_quiz import _correct, _fake_generate
@@ -81,7 +82,7 @@ def test_exam_date_and_stats(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
     cid = course["id"]
-    client.post(f"/courses/{cid}/flashcards/generate", headers=h)
+    run_job(client, h, cid, "kart")
     exam = (datetime.now(timezone.utc) + timedelta(days=5)).date()
     assert client.put(f"/courses/{cid}/exam-date", json={"exam_date": exam.isoformat()}, headers=h).status_code == 200
     assert client.get(f"/courses/{cid}", headers=h).json()["exam_date"] == exam.isoformat()
@@ -90,7 +91,7 @@ def test_exam_date_and_stats(client, monkeypatch, db_url):
     assert s["streak"] == 0 and s["this_week"]["questions"] == 0 and len(s["days"]) == 7
 
     monkeypatch.setattr(quiz, "generate", _fake_generate)
-    z = client.post(f"/courses/{cid}/quizzes", json={"count": 5}, headers=h).json()
+    z = make_quiz(client, h, cid, count=5)
     for i, q in enumerate(z["questions"][:4]):
         client.post(f"/quizzes/{z['id']}/questions/{q['id']}/answer", json={"chosen_index": _correct(q) if i < 3 else (_correct(q) + 1) % 4}, headers=h)
     card = client.get(f"/courses/{cid}/flashcards/due", headers=h).json()[0]
@@ -109,7 +110,7 @@ def test_exam_date_and_stats(client, monkeypatch, db_url):
 def test_review_rejects_future_time(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
-    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
+    run_job(client, h, course['id'], "kart")
     card = client.get(f"/courses/{course['id']}/flashcards/due", headers=h).json()[0]
     future = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
     client.post(f"/flashcards/{card['id']}/review", json={"known": False, "reviewed_at": future}, headers=h)
@@ -121,20 +122,34 @@ def test_review_rejects_future_time(client, monkeypatch, db_url):
 def test_offline_cards_and_reminder(client, monkeypatch):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
-    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
+    run_job(client, h, course['id'], "kart")
     cards = client.get(f"/courses/{course['id']}/flashcards/offline", headers=h).json()
     assert len(cards) == 2 and cards[0]["due_at"] and cards[0]["source"]["file_name"] == "Hafta3.pdf"
     at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     r = client.get("/me/reminder", params={"at": at}, headers=h).json()
-    assert r["total"] == 2 and r["courses"][0]["name"] == "Yapay Zeka"
+    assert r["message"]["body"] == "Yapay Zeka: 2 flashcard seni bekliyor."
     past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    assert client.get("/me/reminder", params={"at": past}, headers=h).json()["total"] == 0
+    assert client.get("/me/reminder", params={"at": past}, headers=h).json()["message"] is None
 
 
-def test_document_summary(client, monkeypatch):
-    h, course = _setup_course(client, monkeypatch)
-    doc = client.get(f"/courses/{course['id']}", headers=h).json()["documents"][0]
-    assert client.get(f"/documents/{doc['id']}/summary", headers=h).json()["summary"] is None
+def _two_topic_course(client, monkeypatch, h):
+    from app import main
+    from app.topics import Topic
+
+    from .fixtures import make_pdf
+
+    monkeypatch.setattr(main, "extract_topics", lambda pages, name: [Topic(title="Giriş", pages=[1]), Topic(title="A*", pages=[2])])
+    c = client.post("/courses", json={"name": "İkinci"}, headers=h).json()
+    pdf = make_pdf(["Giriş sayfası yeterince uzun bir metin içerir.", "A* algoritması f = g + h kullanır, arama yapar."])
+    for name in ("x.pdf", "y.pdf"):
+        client.post(f"/courses/{c['id']}/documents", files={"file": (name, pdf, "application/pdf")}, headers=h)
+    return c["id"], client.get(f"/courses/{c['id']}", headers=h).json()
+
+
+def test_summary_of_several_sources(client, monkeypatch):
+    h, _ = _setup_course(client, monkeypatch)
+    cid, detail = _two_topic_course(client, monkeypatch, h)
+    ids = [d["id"] for d in detail["documents"]]
     seen = {}
 
     def fake(prompt, schema, **k):
@@ -142,63 +157,63 @@ def test_document_summary(client, monkeypatch):
         return DocSummary(
             course="Yapay Zeka",
             summary="A* algoritması anlatılıyor.",
-            sections=[Section(title="A*", page=2, text="Maliyet ve tahmin toplanır.", extra="Harita uygulamaları buna benzer çalışır.")],
-            key_points=[KeyPoint(text="f = g + h", page=2), KeyPoint(text="olmayan sayfa", page=99)],
+            sections=[Section(title="A*", source=2, page=2, text="Maliyet ve tahmin toplanır.", extra="Harita uygulamaları buna benzer çalışır.")],
+            key_points=[KeyPoint(text="f = g + h", page=2), KeyPoint(text="olmayan sayfa", page=99), KeyPoint(text="olmayan kaynak", source=7, page=1)],
             concepts=[Concept(name="A*", definition="En iyi öncelikli arama.", page=2), Concept(name="a*", definition="tekrar", page=2)],
         )
 
     monkeypatch.setattr(summary, "parse", fake)
-    r = client.post(f"/documents/{doc['id']}/summary", headers=h).json()
-    assert "[Sayfa 2]" in seen["prompt"]
-    assert r["summary"]["summary"].startswith("A*")
-    assert [k["page"] for k in r["summary"]["key_points"]] == [2]
-    assert len(r["summary"]["concepts"]) == 1
-    assert r["summary"]["course"] == "Yapay Zeka" and r["summary"]["sections"][0]["extra"].startswith("Harita")
-    assert client.get(f"/documents/{doc['id']}/summary", headers=h).json()["summary"]["concepts"][0]["name"] == "A*"
+    job = run_job(client, h, cid, "ozet", document_ids=ids, length="uzun")
+    r = client.get(f"/summaries/{job['result']['summary_id']}", headers=h).json()
+    assert "### Kaynak 2: " in seen["prompt"] and "Ayrıntılı özet" in seen["prompt"]
+    assert r["length"] == "uzun" and [d["id"] for d in r["documents"]] == ids
+    assert r["summary"]["sections"][0]["document_id"] == ids[1]
+    assert [k["page"] for k in r["summary"]["key_points"]] == [2] and len(r["summary"]["concepts"]) == 1
+    assert len(client.get(f"/courses/{cid}/summaries", headers=h).json()) == 1
     other = register(client, "baska@ornek.com")
-    assert client.post(f"/documents/{doc['id']}/summary", headers=other).status_code == 404
+    assert client.get(f"/summaries/{r['id']}", headers=other).status_code == 404
+    # Kaynağı silinen özet de kalkar
+    client.delete(f"/documents/{ids[0]}", headers=h)
+    assert client.get(f"/courses/{cid}/summaries", headers=h).json() == []
 
 
-def test_clean_concept_map():
-    topics = [("t-a", "Arama"), ("t-b", "Öğrenme")]
+def test_clean_concept_map_places_every_topic_once():
+    topics = [{"id": "t-a", "title": "Arama"}, {"id": "t-b", "title": "Öğrenme"}, {"id": "t-c", "title": "Mantık"}]
     m = ConceptMap(
-        nodes=[MapNode(id="x1", label="Arama", kind="konu", topic=1), MapNode(id="x2", label="Öğrenme", kind="konu", topic=2),
-               MapNode(id="x3", label="A*", kind="kavram"), MapNode(id="x4", label="arama", kind="kavram"),
-               MapNode(id="x5", label="Konu 9", kind="konu", topic=9)],
-        edges=[MapEdge(source="x3", target="x1", label="bir yöntemidir"), MapEdge(source="x3", target="x1", label="tekrar"),
-               MapEdge(source="x1", target="x1", label="kendine"), MapEdge(source="x9", target="x1", label="yok"),
-               MapEdge(source="x4", target="x2", label="ile ilişkili")],
+        groups=[MapGroup(title="Temeller", topics=[MapTopic(topic=1, concepts=["A*", "A*", " "]), MapTopic(topic=9)]), MapGroup(title="Tekrar", topics=[MapTopic(topic=1)]),
+                MapGroup(title="Öğrenme", topics=[MapTopic(topic=2)])],
+        links=[MapLink(source=1, target=2, label="kullanır"), MapLink(source=2, target=1, label="tekrar"), MapLink(source=1, target=1, label="kendine"), MapLink(source=1, target=9, label="yok")],
     )
     out = summary.clean_map(m, topics)
-    labels = [n["label"] for n in out["nodes"]]
-    assert labels[:2] == ["Arama", "Öğrenme"] and "A*" in labels
-    assert out["nodes"][0]["topic_id"] == "t-a"
-    pairs = {(e["source"], e["target"]) for e in out["edges"]}
-    assert pairs == {("c3", "t1"), ("t1", "t2")}
+    assert [(g["title"], [t["topic_id"] for t in g["topics"]]) for g in out["groups"]] == [("Temeller", ["t-a"]), ("Öğrenme", ["t-b"]), ("Diğer konular", ["t-c"])]
+    assert out["groups"][0]["topics"][0]["concepts"] == ["A*"]
+    assert out["links"] == [{"source": "t-a", "target": "t-b", "label": "kullanır"}]
 
 
-def test_concept_map_endpoint(client, monkeypatch):
-    from app import main
-    from app.topics import Topic
+def test_concept_map_job_and_old_format(client, monkeypatch, db_url):
+    from psycopg.types.json import Jsonb
 
-    monkeypatch.setattr(summary, "parse", lambda p, s, **k: ConceptMap(
-        nodes=[MapNode(id="k", label="Sezgisel", kind="kavram")], edges=[MapEdge(source="k", target="x", label="?")]))
+    monkeypatch.setattr(summary, "parse", lambda p, s, **k: ConceptMap(groups=[MapGroup(title="Arama", topics=[MapTopic(topic=1, concepts=["Sezgisel"])])]))
     h, course = _setup_course(client, monkeypatch)
-    # tek konulu ders: harita için yetersiz
-    assert client.post(f"/courses/{course['id']}/concept-map", headers=h).status_code == 400
-    monkeypatch.setattr(main, "extract_topics", lambda pages, name: [Topic(title="Giriş", pages=[1]), Topic(title="A*", pages=[2])])
-    from .fixtures import make_pdf
-    c2 = client.post("/courses", json={"name": "İkinci"}, headers=h).json()
-    client.post(f"/courses/{c2['id']}/documents", files={"file": ("x.pdf", make_pdf(["Giriş sayfası yeterince uzun bir metin içerir.", "A* algoritması f = g + h kullanır, arama yapar."]), "application/pdf")}, headers=h)
-    r = client.post(f"/courses/{c2['id']}/concept-map", headers=h).json()
-    assert [n["label"] for n in r["map"]["nodes"]] == ["Giriş", "A*", "Sezgisel"]
-    assert client.get(f"/courses/{c2['id']}/concept-map", headers=h).json()["map"]["edges"] == []
+    assert "en az iki konu" in run_job(client, h, course["id"], "harita")["error"]  # tek konulu ders
+    cid, detail = _two_topic_course(client, monkeypatch, h)
+    assert run_job(client, h, cid, "harita")["status"] == "hazir"
+    m = client.get(f"/courses/{cid}/concept-map", headers=h).json()["map"]
+    assert sum(len(g["topics"]) for g in m["groups"]) == len(detail["topics"])
+    # Önceki sürümde kaydedilmiş harita yeni düzende açılır
+    t = detail["topics"][0]
+    old = {"nodes": [{"id": "t1", "label": t["title"], "kind": "konu", "topic_id": t["id"]}, {"id": "c2", "label": "Sezgisel", "kind": "kavram", "topic_id": None}],
+           "edges": [{"source": "c2", "target": "t1", "label": "parçasıdır"}]}
+    with connect(db_url) as c:
+        c.execute("update concept_maps set content = %s where course_id = %s", (Jsonb(old), cid))
+    m = client.get(f"/courses/{cid}/concept-map", headers=h).json()["map"]
+    assert m["groups"][0]["topics"][0]["concepts"] == ["Sezgisel"]
 
 
 def test_open_question_flow_counts_for_topic(client, monkeypatch, db_url):
     _cards(monkeypatch)
     h, course = _setup_course(client, monkeypatch)
-    client.post(f"/courses/{course['id']}/flashcards/generate", headers=h)
+    run_job(client, h, course['id'], "kart")
     prompts = []
 
     def fake(prompt, schema, **k):
@@ -208,7 +223,7 @@ def test_open_question_flow_counts_for_topic(client, monkeypatch, db_url):
         return Grade(score=140, feedback="İyi.", covered=["f = g + h"], missing=["en küçük f"])
 
     monkeypatch.setattr(open_questions, "parse", fake)
-    q = client.post(f"/courses/{course['id']}/open-questions", json={}, headers=h).json()
+    q = client.get(f"/open-questions/{run_job(client, h, course['id'], 'acik')['result']['question_id']}", headers=h).json()
     assert q["question"] == "A* nasıl çalışır?" and "reference" not in q and q["score"] is None
 
     r = client.post(f"/open-questions/{q['id']}/answer", json={"answer": "g ile h toplanır, f en küçük olan seçilir."}, headers=h).json()
@@ -217,7 +232,7 @@ def test_open_question_flow_counts_for_topic(client, monkeypatch, db_url):
     assert client.post(f"/open-questions/{q['id']}/answer", json={"answer": "tekrar"}, headers=h).status_code == 409
 
     # Kısa cevap en fazla 20 puan alır ve konu kartlarını öne alır
-    q2 = client.post(f"/courses/{course['id']}/open-questions", json={}, headers=h).json()
+    q2 = client.get(f"/open-questions/{run_job(client, h, course['id'], 'acik')['result']['question_id']}", headers=h).json()
     with connect(db_url) as c:
         c.execute("update flashcards set due_at = now() + interval '30 days'")
     r2 = client.post(f"/open-questions/{q2['id']}/answer", json={"answer": "bilmiyorum"}, headers=h).json()

@@ -2,9 +2,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
+import { Preparing } from '../../../../components/jobs';
 import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
-import { Accordion, Button, Card, ErrorNote, Focus, Loading, Ring, T, Tag, styles } from '../../../../components/ui';
+import { Accordion, Button, Card, ErrorNote, Focus, Ring, T, Tag, styles } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
+import { useJob } from '../../../../lib/jobs';
 import { useBack } from '../../../../lib/nav';
 import { type Tint, colors, tints } from '../../../../lib/theme';
 import type { CourseDetail, OpenQuestion } from '../../../../lib/types';
@@ -20,7 +22,7 @@ export default function AcikUclu() {
   const [current, setCurrent] = useState<OpenQuestion | null>(null);
   const [history, setHistory] = useState<OpenQuestion[]>([]);
   const [answer, setAnswer] = useState('');
-  const [busy, setBusy] = useState<'soru' | 'puan' | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,24 +48,21 @@ export default function AcikUclu() {
 
   const groups = useMemo(() => (course ? groupBySource(course) : []), [course]);
 
-  async function newQuestion() {
-    setBusy('soru');
-    setError(null);
-    try {
-      const q = await api.newOpenQuestion(id, selected.length === course?.topics.length ? undefined : selected);
-      setCurrent(q);
-      setAnswer('');
-      setHistory((h) => [q, ...h]);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Soru üretilemedi.');
-    } finally {
-      setBusy(null);
-    }
-  }
+  const job = useJob(id, 'acik', (j) =>
+    api
+      .openQuestion(j.result!.question_id!)
+      .then((q) => {
+        setCurrent(q);
+        setAnswer('');
+        setHistory((h) => [q, ...h.filter((x) => x.id !== q.id)]);
+      })
+      .catch((e) => setError(e.message)),
+  );
+  const newQuestion = () => job.run({ topic_ids: selected.length === course?.topics.length ? null : selected });
 
   async function submit() {
     if (!current || answer.trim().length < 3) return;
-    setBusy('puan');
+    setBusy(true);
     setError(null);
     try {
       const graded = await api.answerOpenQuestion(current.id, answer.trim());
@@ -72,7 +71,7 @@ export default function AcikUclu() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Cevap puanlanamadı.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
@@ -82,9 +81,9 @@ export default function AcikUclu() {
 
   return (
     <Focus title="Açık uçlu soru" onClose={back}>
-      <ErrorNote text={error} />
-      {busy === 'soru' ? (
-        <Loading text="Soru hazırlanıyor…" />
+      <ErrorNote text={error ?? job.error} />
+      {job.busy ? (
+        <Preparing text="Soru hazırlanıyor." onLeave={back} />
       ) : (
         current && (
           <View style={{ gap: 14, paddingTop: 8 }}>
@@ -107,16 +106,16 @@ export default function AcikUclu() {
                   placeholderTextColor={colors.muted}
                   value={answer}
                   onChangeText={setAnswer}
-                  editable={busy !== 'puan'}
+                  editable={!busy}
                 />
-                <Button title={busy === 'puan' ? 'Puanlanıyor…' : 'Cevabı gönder'} onPress={submit} busy={busy === 'puan'} disabled={answer.trim().length < 3} />
+                <Button title={busy ? 'Puanlanıyor…' : 'Cevabı gönder'} onPress={submit} busy={busy} disabled={answer.trim().length < 3} />
               </>
             )}
           </View>
         )
       )}
 
-      {(!current || answered) && busy !== 'soru' && (
+      {(!current || answered) && !job.busy && (
         <Card tint="yesil" style={{ gap: 12 }}>
           {!current && <T>Cevabını kendi cümlelerinle yazarsın; puanını, doğru yazdıklarını ve eksiklerini görürsün.</T>}
           <Button title={current ? 'Yeni soru iste' : 'İlk soruyu iste'} tint="yesil" onPress={newQuestion} disabled={!selected.length} />

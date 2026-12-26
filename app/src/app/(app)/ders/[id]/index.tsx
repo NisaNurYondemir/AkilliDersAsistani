@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { Icon, type IconName } from '../../../../components/icon';
 import {
@@ -19,11 +19,14 @@ import {
   Tag,
   styles,
 } from '../../../../components/ui';
+import { JobPanel } from '../../../../components/jobs';
+import { PlanNotice } from '../../../../components/plan-notice';
 import { ACCEPTED_TYPES, api } from '../../../../lib/api';
 import { parseISODate } from '../../../../lib/dates';
+import { useJobs } from '../../../../lib/jobs';
 import { message } from '../../../../lib/nav';
 import { refreshCards } from '../../../../lib/offline';
-import { type Tint, colors, kindTint, tints } from '../../../../lib/theme';
+import { type Tint, colors, tints } from '../../../../lib/theme';
 import { type CourseDetail, type CourseProgress, type CourseStats, type DocumentRow, type StudyPlan, kindLabel, statusLabel } from '../../../../lib/types';
 
 export default function DersPaneli() {
@@ -100,6 +103,16 @@ export default function DersPaneli() {
   const center = (
     <>
       <Ask course={course} ready={ready} />
+      <JobPanel courseId={id} />
+      {plan?.notice && (
+        <PlanNotice
+          notice={plan.notice}
+          onClose={() => {
+            setPlan({ ...plan, notice: null });
+            api.dismissPlanNotice(id).catch(() => {});
+          }}
+        />
+      )}
       {plan && ready && <Today id={id} plan={plan} course={course} />}
       <Activities course={course} ready={ready} progress={progress} />
     </>
@@ -199,16 +212,19 @@ function Source({ doc, course, act }: { doc: DocumentRow; course: CourseDetail; 
   if (doc.status !== 'hazir') {
     const failed = doc.status === 'hata';
     return (
-      <Card tint={failed ? 'pembe' : undefined} style={{ gap: 6 }}>
-        <T w="m" numberOfLines={2}>
-          {doc.file_name}
-        </T>
-        <T s={13} c={failed ? tints.pembe.ink : colors.muted}>
+      <Card tint={failed ? 'kirmizi' : undefined} style={{ gap: 6 }}>
+        <View style={styles.row}>
+          <T w="m" numberOfLines={2} style={{ flex: 1 }}>
+            {doc.file_name}
+          </T>
+          {failed ? <Icon name="close" size={16} color={tints.kirmizi.ink} width={3} /> : <ActivityIndicator size="small" color={tints.mor.ink} />}
+        </View>
+        <T s={13} c={failed ? tints.kirmizi.ink : colors.muted}>
           {failed ? doc.error : (doc.note ?? `${statusLabel[doc.status]}…`)}
         </T>
         {failed && (
           <View style={[styles.row, { flexWrap: 'wrap' }]}>
-            <Button title="Yeniden dene" icon="refresh" small kind="primary" tint="pembe" onPress={() => act(() => api.retryDocument(doc.id))} />
+            <Button title="Yeniden dene" icon="refresh" small kind="primary" tint="kirmizi" onPress={() => act(() => api.retryDocument(doc.id))} />
             {remove}
           </View>
         )}
@@ -216,7 +232,16 @@ function Source({ doc, course, act }: { doc: DocumentRow; course: CourseDetail; 
     );
   }
   return (
-    <Accordion title={doc.file_name} subtitle={`${doc.page_count ?? '?'} sayfa · ${topics.length} konu`}>
+    <Accordion
+      tint="yesil"
+      title={doc.file_name}
+      subtitle={`Hazır · ${doc.page_count ?? '?'} sayfa · ${topics.length} konu`}
+      left={
+        <View style={{ paddingLeft: 4 }}>
+          <Icon name="check" size={16} color={tints.yesil.ink} width={3} />
+        </View>
+      }
+    >
       <View style={{ gap: 4 }}>
         {topics.map((t) => (
           <T key={t.id} s={14}>
@@ -225,7 +250,16 @@ function Source({ doc, course, act }: { doc: DocumentRow; course: CourseDetail; 
         ))}
       </View>
       <View style={styles.wrap}>
-        <Button title="Özeti" icon="book" small kind="soft" onPress={() => router.push({ pathname: '/ozet/[docId]', params: { docId: doc.id } })} />
+        <Button title="Özeti" icon="book" small kind="soft" onPress={() => router.push({ pathname: '/ders/[id]/ozetler', params: { id: course.id, docs: doc.id } })} />
+        <Button
+          title="Kartları"
+          icon="cards"
+          small
+          kind="soft"
+          tint="mavi"
+          disabled={!topics.length}
+          onPress={() => router.push({ pathname: '/ders/[id]/kartlar', params: { id: course.id, topics: topics.map((t) => t.id).join(',') } })}
+        />
         <Button
           title="Bundan test"
           icon="quiz"
@@ -293,37 +327,34 @@ function Ask({ course, ready }: { course: CourseDetail; ready: boolean }) {
 
 function Today({ id, plan, course }: { id: string; plan: StudyPlan; course: CourseDetail }) {
   const router = useRouter();
-  const open = () => router.push({ pathname: '/ders/[id]/takvim', params: { id } });
-  const day = plan.days.find((d) => d.date === plan.today);
+  const day = plan.days.find((d) => d.id && d.id === plan.current_day_id);
   if (!day) return null;
-  const tint = kindTint[day.kind];
+  const ahead = day.date > plan.today;
   const names = day.topic_ids.map((t) => course.topics.find((x) => x.id === t)?.title).filter(Boolean);
   return (
-    <Pressable accessibilityRole="link" onPress={open} style={[styles.card, styles.row, { paddingVertical: 12 }, tint && { borderColor: tints[tint].line }]}>
-      <Icon name={day.done ? 'check' : 'calendar'} color={tint ? tints[tint].ink : colors.muted} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <T w="m">
-          Bugün: {kindLabel[day.kind]}
-          {day.done ? ' (tamam)' : ''}
+    <Card tint="yesil" style={[styles.row, { flexWrap: 'wrap' }]}>
+      <Icon name={ahead ? 'check' : 'calendar'} color={tints.yesil.ink} />
+      <View style={{ flex: 1, minWidth: 170 }}>
+        <T w="b" c={tints.yesil.ink}>
+          {ahead ? 'Bugün için başka çalışman yok' : `Bugünkü çalışman: ${plan.days.indexOf(day) + 1}. gün, ${kindLabel[day.kind].toLocaleLowerCase('tr')}`}
         </T>
-        {names.length > 0 && (
-          <T s={13} c={colors.muted} numberOfLines={1}>
-            {names.join(', ')}
-          </T>
-        )}
+        <T s={13} c={colors.muted} numberOfLines={1}>
+          {ahead ? 'İstersen sonraki güne önden geç: ' : ''}
+          {names.join(', ')}
+        </T>
       </View>
-      <Icon name="next" size={16} color={colors.muted} />
-    </Pressable>
+      <Button title={ahead ? 'Önden ilerle' : 'Çalış'} tint="yesil" kind={ahead ? 'soft' : 'primary'} onPress={() => router.push({ pathname: '/ders/[id]/bugun', params: { id, day: day.id! } })} />
+    </Card>
   );
 }
 
 function Activities({ course, ready, progress }: { course: CourseDetail; ready: boolean; progress: CourseProgress | null }) {
   const router = useRouter();
   const params = { id: course.id };
-  const firstDoc = course.documents.find((d) => d.status === 'hazir')?.id;
+  const { usage } = useJobs();
   const cards = progress?.cards;
   const items: { icon: IconName; tint: Tint; title: string; sub: string; go: () => void; off?: boolean }[] = [
-    { icon: 'quiz', tint: 'pembe', title: 'Test çöz', sub: 'Çalışma ya da sınav modu', go: () => router.push({ pathname: '/ders/[id]/test', params }) },
+    { icon: 'quiz', tint: 'pembe', title: 'Test çöz', sub: 'Kolay, orta, zor ya da karışık', go: () => router.push({ pathname: '/ders/[id]/test', params }) },
     {
       icon: 'cards',
       tint: 'mavi',
@@ -332,8 +363,8 @@ function Activities({ course, ready, progress }: { course: CourseDetail; ready: 
       go: () => router.push({ pathname: '/ders/[id]/kartlar', params }),
     },
     { icon: 'pen', tint: 'yesil', title: 'Açık uçlu soru', sub: 'Yaz, puanını ve eksiğini gör', go: () => router.push({ pathname: '/ders/[id]/acik', params }) },
-    { icon: 'book', tint: 'mor', title: 'Konu özetleri', sub: 'Kaynağın ve ek bilgi', go: () => firstDoc && router.push({ pathname: '/ozet/[docId]', params: { docId: firstDoc } }) },
-    { icon: 'calendar', tint: 'yesil', title: 'Çalışma planı', sub: 'Günlerini kendin ayarla', go: () => router.push({ pathname: '/ders/[id]/takvim', params }) },
+    { icon: 'book', tint: 'mor', title: 'Konu özetleri', sub: 'Bir ya da birkaç kaynaktan', go: () => router.push({ pathname: '/ders/[id]/ozetler', params }) },
+    { icon: 'calendar', tint: 'yesil', title: 'Çalışma planı', sub: 'Günlük not, test ve tekrar', go: () => router.push({ pathname: '/ders/[id]/takvim', params }) },
     { icon: 'map', tint: 'mavi', title: 'Kavram haritası', sub: 'Konular nasıl bağlanıyor', go: () => router.push({ pathname: '/ders/[id]/harita', params }), off: course.topics.length < 2 },
   ];
   return (
@@ -365,6 +396,11 @@ function Activities({ course, ready, progress }: { course: CourseDetail; ready: 
           );
         })}
       </View>
+      {ready && !!usage?.limit && (
+        <T s={13} c={colors.muted} style={{ textAlign: 'center' }}>
+          Bugün {Math.max(0, usage.limit - usage.used)} hazırlama hakkın kaldı. Sohbet ve hazır içerikler bundan düşmez.
+        </T>
+      )}
       {!ready && (
         <T s={14} c={colors.muted} style={{ textAlign: 'center' }}>
           Çalışma seçenekleri ilk kaynağın hazır olunca açılır.

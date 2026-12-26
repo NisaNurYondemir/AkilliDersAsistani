@@ -2,18 +2,25 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { Preparing } from '../../../../components/jobs';
 import { TopicPicker, groupBySource } from '../../../../components/topic-picker';
-import { Accordion, Button, Card, Chip, ErrorNote, Focus, Loading, T, styles } from '../../../../components/ui';
+import { Accordion, Button, Card, Choice, ErrorNote, Focus, Loading, T, styles } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
-import { message, useBack } from '../../../../lib/nav';
+import { useJob } from '../../../../lib/jobs';
+import { useBack } from '../../../../lib/nav';
 import { colors } from '../../../../lib/theme';
 import type { CourseDetail, Difficulty, QuizMode, QuizSummary, TopicProgress } from '../../../../lib/types';
 
 const COUNTS = [5, 10, 20];
-const LEVELS: { id: Difficulty; label: string }[] = [
-  { id: 'kolay', label: 'Kolay' },
-  { id: 'orta', label: 'Orta' },
-  { id: 'zor', label: 'Zor' },
+const MODES: { id: QuizMode; label: string }[] = [
+  { id: 'calisma', label: 'Çalışma' },
+  { id: 'sinav', label: 'Sınav' },
+];
+const LEVELS: { id: Difficulty; label: string; hint: string }[] = [
+  { id: 'karisik', label: 'Karışık', hint: 'Sorular kolaydan zora ilerler.' },
+  { id: 'kolay', label: 'Kolay', hint: 'Temel kavramlar, tek adımda çözülür.' },
+  { id: 'orta', label: 'Orta', hint: 'Kavramı yeni bir duruma uygularsın.' },
+  { id: 'zor', label: 'Zor', hint: 'Birkaç adım ve kavram bir arada.' },
 ];
 
 export default function TestBaslat() {
@@ -24,11 +31,10 @@ export default function TestBaslat() {
   const [history, setHistory] = useState<QuizSummary[]>([]);
   const [mode, setMode] = useState<QuizMode>('calisma');
   const [count, setCount] = useState(10);
-  const [difficulty, setDifficulty] = useState<Difficulty>('orta');
+  const [difficulty, setDifficulty] = useState<Difficulty>('karisik');
   const [selected, setSelected] = useState<string[]>([]);
   const [weakTopics, setWeakTopics] = useState<TopicProgress[]>([]);
   const [focusWeak, setFocusWeak] = useState(weak === '1');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -49,66 +55,59 @@ export default function TestBaslat() {
   const all = course?.topics.length ?? 0;
   const sources = groups.filter((g) => g.topics.some((t) => selected.includes(t.id))).length;
 
-  async function start() {
-    setBusy(true);
-    setError(null);
-    try {
-      const quiz = await api.createQuiz(id, {
-        count,
-        mode,
-        difficulty,
-        topic_ids: selected.length === all ? undefined : selected,
-        focus_weak: focusWeak && weakTopics.length > 0,
-      });
-      router.replace({ pathname: '/test/[quizId]', params: { quizId: quiz.id } });
-    } catch (e) {
-      setError(message(e, 'Test oluşturulamadı.'));
-      setBusy(false);
-    }
-  }
+  const job = useJob(id, 'test', (j) => router.replace({ pathname: '/test/[quizId]', params: { quizId: j.result!.quiz_id! } }));
+  const start = () =>
+    job.run({
+      count,
+      mode,
+      difficulty,
+      topic_ids: selected.length === all ? null : selected,
+      focus_weak: focusWeak && weakTopics.length > 0,
+    });
 
   return (
     <Focus
       title="Yeni test"
       onClose={back}
       footer={
-        !busy && (
+        !job.busy && (
           <>
-            <ErrorNote text={error} />
+            <ErrorNote text={error ?? job.error} />
             <Button title={selected.length ? `${count} soruluk testi başlat` : 'En az bir konu seç'} onPress={start} disabled={!selected.length} />
           </>
         )
       }
     >
-      {busy ? (
-        <Loading text={`${count} soru hazırlanıyor. Kavramlar seçiliyor, sorular ve çeldiriciler yazılıyor; bu bir dakikaya kadar sürebilir.`} />
+      {job.busy ? (
+        <Preparing text={`${count} soru hazırlanıyor. Bir dakikaya kadar sürebilir.`} onLeave={back} />
       ) : !course ? (
         !error && <Loading />
       ) : (
         <>
           <Card style={{ gap: 16 }}>
-            <Row label="Mod">
-              <Chip label="Çalışma" active={mode === 'calisma'} onPress={() => setMode('calisma')} tint="yesil" />
-              <Chip label="Sınav" active={mode === 'sinav'} onPress={() => setMode('sinav')} tint="yesil" />
-            </Row>
-            <T s={13} c={colors.muted} style={{ marginTop: -8 }}>
-              {mode === 'calisma' ? 'Her sorudan sonra cevabı ve açıklamayı görürsün.' : 'Sonuçları ve açıklamaları test bitince görürsün.'}
-            </T>
-            <Row label="Soru sayısı">
-              {COUNTS.map((c) => (
-                <Chip key={c} label={String(c)} active={count === c} onPress={() => setCount(c)} tint="mavi" />
-              ))}
-            </Row>
-            <Row label="Zorluk">
-              {LEVELS.map((l) => (
-                <Chip key={l.id} label={l.label} active={difficulty === l.id} onPress={() => setDifficulty(l.id)} tint="pembe" />
-              ))}
-            </Row>
+            <View style={{ gap: 6 }}>
+              <Choice label="Zorluk" options={LEVELS} value={difficulty} onChange={setDifficulty} tint="pembe" />
+              <T s={13} c={colors.muted}>
+                {LEVELS.find((l) => l.id === difficulty)!.hint}
+              </T>
+            </View>
+            <Choice label="Soru sayısı" options={COUNTS.map((c) => ({ id: c, label: String(c) }))} value={count} onChange={setCount} tint="mavi" />
+            <View style={{ gap: 6 }}>
+              <Choice label="Mod" options={MODES} value={mode} onChange={setMode} tint="yesil" />
+              <T s={13} c={colors.muted}>
+                {mode === 'calisma' ? 'Her sorudan sonra cevabı ve açıklamayı görürsün, ipucu alabilirsin.' : 'Sonuçları ve açıklamaları test bitince görürsün.'}
+              </T>
+            </View>
             {weakTopics.length > 0 && (
-              <Row label="Zayıf konular">
-                <Chip label="Soruların yarısı" active={focusWeak} onPress={() => setFocusWeak(true)} />
-                <Chip label="Fark etmez" active={!focusWeak} onPress={() => setFocusWeak(false)} />
-              </Row>
+              <Choice
+                label="Zayıf konular"
+                options={[
+                  { id: 1, label: 'Soruların yarısı' },
+                  { id: 0, label: 'Fark etmez' },
+                ]}
+                value={focusWeak ? 1 : 0}
+                onChange={(v) => setFocusWeak(v === 1)}
+              />
             )}
           </Card>
 
@@ -122,7 +121,7 @@ export default function TestBaslat() {
                 <Pressable key={h.id} accessibilityRole="link" onPress={() => router.push({ pathname: '/test/[quizId]', params: { quizId: h.id } })} style={styles.row}>
                   <T s={14} style={{ flex: 1 }}>
                     {new Date(h.created_at).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}
-                    {h.mode === 'sinav' ? ' · Sınav' : ' · Çalışma'}
+                    {h.purpose === 'gun' ? ' · Günün testi' : h.purpose === 'tekrar' ? ' · Tekrar' : h.mode === 'sinav' ? ' · Sınav' : ' · Çalışma'}
                   </T>
                   <T s={14} w="m" c={colors.primary}>
                     {h.finished_at ? `${h.correct}/${h.total}` : 'Devam et'}
@@ -134,16 +133,5 @@ export default function TestBaslat() {
         </>
       )}
     </Focus>
-  );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-      <T w="m" style={{ width: 112 }}>
-        {label}
-      </T>
-      <View style={styles.wrap}>{children}</View>
-    </View>
   );
 }

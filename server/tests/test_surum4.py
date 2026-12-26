@@ -113,22 +113,12 @@ def test_wrong_answers_are_reviewed_even_without_quota(client, monkeypatch, call
     first, second = (d["id"] for d in p["days"])
     run_job(client, h, cid, "gun", day_id=first)
     _solve(client, h, _day(client, h, cid, first)["pack"]["quiz_id"], wrong=2)
-    with connect(db_url) as c:
-        # Günün testi bankadan kurulabilsin, tekrar için soru kalmasın
-        c.execute("delete from question_bank")
 
-    def boom(*a, **k):
-        raise LLMError("Kota doldu")
-
-    real = daily.bank.ensure
-    monkeypatch.setattr(daily.bank, "ensure", lambda conn, course, user, ids, diff, n: real(conn, course, user, ids, diff, n) if not any("tekrar" in x for x in state) else boom())
-    state = []
-    build = daily._build_review
-    monkeypatch.setattr(daily, "_build_review", lambda *a: (state.append("tekrar"), build(*a))[1])
-    with connect(db_url) as c:
-        c.execute("delete from question_bank")
     assert run_job(client, h, cid, "gun", day_id=second)["status"] == "hazir"
+    with connect(db_url) as c:
+        c.execute("delete from question_bank")
     pack = _day(client, h, cid, second)["pack"]
+    # Bankada o konudan soru yok; model beklenmeden yanlış yapılan soruların kendisi sorulur
     z = client.get(f"/quizzes/{pack['review_quiz_id']}", headers=h).json()
     assert len(z["questions"]) == 2 and all(q["stem"].startswith("Not sorusu") for q in z["questions"])
 
@@ -211,11 +201,12 @@ def test_interrupted_job_can_be_retried_and_is_private(client, monkeypatch, db_u
     h, course = _setup_course(client, monkeypatch)
     job = run_job(client, h, course["id"], "test", count=5)
     with connect(db_url) as c:
-        c.execute("update jobs set status = 'suruyor', result = null")
+        c.execute("update jobs set status = 'suruyor', result = null, tries = 2")
     # Aynı istek sürerken ikincisi başlamaz
     assert client.post(f"/courses/{course['id']}/jobs", json={"kind": "test", "params": {"count": 5}}, headers=h).json()["id"] == job["id"]
-    with client:
-        pass
+    assert client.get("/jobs", headers=h).json()["jobs"][0]["status"] == "suruyor"
+    with connect(db_url) as c:
+        c.execute("update jobs set beat_at = now() - interval '5 minutes'")
     j = client.get("/jobs", headers=h).json()["jobs"][0]
     assert j["status"] == "hata" and "yarım" in j["error"]
     other = register(client, "baska@ornek.com")

@@ -62,7 +62,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     const next = await api.jobs();
-    const finished = next.jobs.find((j) => j.status !== 'suruyor' && running.current.has(j.id) && !watched.current.has(j.id));
+    const finished = next.jobs.find((j) => j.status !== 'suruyor' && !j.auto && running.current.has(j.id) && !watched.current.has(j.id));
     running.current = new Set(next.jobs.filter((j) => j.status === 'suruyor').map((j) => j.id));
     if (finished) setFresh(finished);
     setList(next);

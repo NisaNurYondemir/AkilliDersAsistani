@@ -19,6 +19,8 @@ T = TypeVar("T", bound=BaseModel)
 
 MINUTE_WAIT = 60       # dakika kotası dolan model bu kadar saniye atlanır
 DAY_WAIT = 60 * 60     # gün kotası dolan ya da bulunamayan model bir saat atlanır
+REQUEST_TIMEOUT = 120  # bu sürede yanıt vermeyen model bırakılır (kütüphanenin kendi süre sınırı yoktur)
+TOTAL_TIMEOUT = 240    # bütün modeller için toplam süre
 
 
 class LLMError(RuntimeError):
@@ -47,15 +49,17 @@ def model_order(effort: str) -> list[str]:
 @lru_cache
 def gemini_client():
     from google import genai
+    from google.genai import types
 
     key = get_settings().gemini_api_key
     if not key:
         raise LLMError("GEMINI_API_KEY ayarlı değil. server/.env dosyasına Gemini anahtarını yazın.")
-    return genai.Client(api_key=key)
+    return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT * 1000))
 
 
 def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", images: list[bytes] | None = None) -> T:
     """Modelden şemaya uyan, doğrulanmış bir yanıt alır. images: isteğe bağlı PNG sayfa görüntüleri."""
+    import httpx
     from google.genai import errors, types
 
     client = gemini_client()
@@ -69,7 +73,10 @@ def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", 
         temperature=0.2 if effort == "low" else 0.7,
     )
     problem = "Gemini ücretsiz kullanım sınırı doldu. Bir dakika bekleyip tekrar deneyin; sürerse günlük kota dolmuştur ve ertesi gün yenilenir."
+    deadline = time.monotonic() + TOTAL_TIMEOUT
     for model in model_order(effort):
+        if time.monotonic() > deadline:
+            break
         try:
             response = client.models.generate_content(model=model, contents=contents, config=config)
         except errors.ClientError as e:
@@ -84,8 +91,9 @@ def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", 
                 raise LLMError(f"Gemini isteği başarısız oldu ({e.code}).") from e
             log.warning("%s atlandı (%s), sıradaki model denenecek", model, e.code)
             continue
-        except errors.ServerError:
-            _block(model, 20)
+        except (errors.ServerError, httpx.TransportError) as e:
+            log.warning("%s yanıt vermedi (%s), sıradaki model denenecek", model, type(e).__name__)
+            _block(model, MINUTE_WAIT if isinstance(e, httpx.TimeoutException) else 20)
             problem = "Gemini şu an yanıt vermiyor. Biraz sonra tekrar deneyin."
             continue
         if isinstance(response.parsed, schema):

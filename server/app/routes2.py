@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import daily
+from . import ahead, daily
 from . import flashcards as cards_mod
 from . import open_questions as openq
 from . import plan as plan_mod
@@ -124,12 +124,17 @@ def get_plan(
     today = _local_today(tz)
     row, days = _load_days(conn, course_id, user.id, today)
     now = current_day(days)
+    packed = {str(r["day_id"]) for r in conn.execute("select day_id from day_packs where course_id = %s", (course_id,)).fetchall()}
+    ready = [d["id"] for d in days if not d["done"] and d["id"] in packed and daily.view(conn, course_id, d)]
+    if any(d["id"] not in ready for d in ahead.upcoming(days)):
+        ahead.kick(course_id, soft=True)
     return {
         "today": today.isoformat(),
         "exam_date": exam.isoformat() if exam else None,
         "settings": {"note_length": "orta", **row["settings"]} if row else None,
         "days": days,
         "current_day_id": now["id"] if now else None,
+        "ready_day_ids": ready,
         "notice": row["notice"] if row else None,
     }
 
@@ -149,6 +154,7 @@ class NoteLength(BaseModel):
 def set_note_length(course_id: str, body: NoteLength, user: User = Depends(get_current_user), conn: psycopg.Connection = Depends(get_conn)):
     _own_course(conn, course_id, user.id)
     conn.execute("update study_plans set settings = settings || %s where course_id = %s", (Jsonb(body.model_dump()), course_id))
+    ahead.kick(course_id, delay=5, rewrite=True)
     return body
 
 
@@ -169,17 +175,21 @@ def get_plan_day(
     conn: psycopg.Connection = Depends(get_conn),
 ):
     """Günün çalışma ekranı: tekrar, not ve test (henüz hazırlanmadıysa pack boştur)."""
-    _own_course(conn, course_id, user.id)
+    course = _own_course(conn, course_id, user.id)
     row, day, days = _plan_day(conn, course_id, user.id, day_id, tz)
     now = current_day(days)
-    pack = daily.view(conn, course_id, day)
+    # Sonraki günler önceden hazır olsa da sırası gelince açılır.
+    locked = not day["done"] and now is not None and now["id"] != day_id
+    if not day["done"] and not locked:
+        daily.add_review(conn, course, user.id, day)
+    pack = None if locked else daily.view(conn, course_id, day)
     return {
         "today": _local_today(tz).isoformat(),
         "day": day,
         "number": days.index(day) + 1,
         "total": len(days),
         "note_length": row["settings"].get("note_length", "orta"),
-        "locked": not day["done"] and pack is None and now is not None and now["id"] != day_id,
+        "locked": locked,
         "next_day_id": now["id"] if now and now["id"] != day_id else None,
         "pack": pack,
     }
@@ -192,8 +202,15 @@ def mark_read(course_id: str, day_id: str, user: User = Depends(get_current_user
     return {"read": True}
 
 
-def prepare_day(course_id: str, day_id: str, length: str | None, user: User, conn: psycopg.Connection) -> None:
+def prepare_day(course_id: str, day_id: str, length: str | None, user: User, conn: psycopg.Connection, auto: bool = False) -> None:
+    """auto: öğrenci istemeden, sırası gelmeden hazırlanıyor."""
     course = _own_course(conn, course_id, user.id)
+    with daily.course_lock(course_id):
+        _prepare_day(course, day_id, length, user, conn, auto)
+
+
+def _prepare_day(course: dict, day_id: str, length: str | None, user: User, conn: psycopg.Connection, auto: bool) -> None:
+    course_id = str(course["id"])
     row, day, days = _plan_day(conn, course_id, user.id, day_id, DEFAULT_TZ)
     wanted = length or row["settings"].get("note_length", "orta")
     if daily.view(conn, course_id, day):
@@ -201,7 +218,7 @@ def prepare_day(course_id: str, day_id: str, length: str | None, user: User, con
             daily.rewrite_note(conn, course, user.id, day, length)
         return
     now = current_day(days)
-    if now and now["id"] != day_id:
+    if not auto and now and now["id"] != day_id:
         raise HTTPException(409, "Günler sırayla ilerler. Önce sıradaki günü bitir.")
     daily.prepare(conn, course, user.id, day, wanted)
 
@@ -237,6 +254,7 @@ def create_plan(
         "on conflict (course_id) do update set settings = excluded.settings, days = excluded.days, notice = null, created_at = now()",
         (course_id, user.id, Jsonb(body.model_dump(exclude={"topic_ids"})), Jsonb(days)),
     )
+    ahead.kick(course_id)
     return get_plan(course_id, tz, user, conn)
 
 
@@ -258,6 +276,7 @@ def edit_plan(
     ).fetchone()
     if row is None:
         raise HTTPException(404, "Bu derste henüz plan yok.")
+    ahead.kick(course_id, delay=15)  # art arda değişiklikler bitsin
     return get_plan(course_id, tz, user, conn)
 
 

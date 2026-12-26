@@ -1,5 +1,5 @@
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
 import { Icon } from '../../../../components/icon';
@@ -14,6 +14,7 @@ import { colors, kindTint, tints } from '../../../../lib/theme';
 import { type CourseDetail, LENGTHS, type Length, type PlanDay, type PlanKind, type StudyPlan, kindLabel } from '../../../../lib/types';
 
 const MAX_DAYS = 180;
+const AHEAD = 3; // sunucunun önceden hazırladığı gün sayısı (server/app/ahead.py)
 const KINDS: PlanKind[] = ['calisma', 'test', 'tekrar', 'bos'];
 
 export default function Takvim() {
@@ -21,6 +22,7 @@ export default function Takvim() {
   const back = useBack(id);
   const [course, setCourse] = useState<CourseDetail | null>(null);
   const [plan, setPlan] = useState<StudyPlan | null>(null);
+  const focused = useIsFocused();
   const [setup, setSetup] = useState(false);
   const [status, setStatus] = useState<SaveStatus>('kayitli');
   const edits = useRef(0);
@@ -41,6 +43,21 @@ export default function Takvim() {
       load();
     }, [load]),
   );
+
+  // Günler arkada hazırlanırken işaretleri güncellenir; sürekli sormamak için yalnız ilk dakikalarda.
+  const next = plan?.days.filter((d) => !d.done && d.kind !== 'bos' && d.topic_ids.length).slice(0, AHEAD) ?? [];
+  const waiting = next.some((d) => !d.id || !plan!.ready_day_ids.includes(d.id));
+  useEffect(() => {
+    if (!waiting || !focused || status === 'kaydediliyor') return;
+    let left = 40;
+    const timer = setInterval(async () => {
+      if (--left <= 0) clearInterval(timer);
+      const edit = edits.current;
+      const p = await api.plan(id).catch(() => null);
+      if (p && edit === edits.current) setPlan((old) => old && { ...old, ready_day_ids: p.ready_day_ids });
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [waiting, focused, status, id]);
 
   // Değişiklik önce ekranda görünür, sonra kaydedilir; kaydedilemezse sunucudaki hâle dönülür.
   async function save(days: PlanDay[]) {
@@ -352,6 +369,7 @@ function PlanView({ course, plan, status, onChange, onLength, onDismissNotice, o
   const ids = day.topic_ids.join(',');
   const current = days.find((d) => d.id && d.id === plan.current_day_id);
   const ahead = !!current && current.date > today;
+  const isReady = (d: PlanDay) => !!d.id && plan.ready_day_ids.includes(d.id);
   const openDay = (dayId: string) => router.push({ pathname: '/ders/[id]/bugun', params: { id: course.id, day: dayId } });
   return (
     <>
@@ -369,7 +387,7 @@ function PlanView({ course, plan, status, onChange, onLength, onDismissNotice, o
               {ahead ? 'Bugün için başka işin yok, istersen önden ilerle' : 'Sıradaki çalışman'}
             </T>
             <T s={13} c={colors.muted}>
-              {days.indexOf(current) + 1}. gün · {kindLabel[current.kind]} · {current.topic_ids.length} konu
+              {days.indexOf(current) + 1}. gün · {kindLabel[current.kind]} · {current.topic_ids.length} konu · {isReady(current) ? 'hazır' : 'hazırlanıyor'}
             </T>
           </View>
           <Button title={ahead ? 'Sonraki güne geç' : 'Çalışmaya başla'} onPress={() => openDay(current.id!)} />
@@ -451,6 +469,11 @@ function PlanView({ course, plan, status, onChange, onLength, onDismissNotice, o
             Bu gün çalışılmadı. Konuları kalan günlere dağıtıldı.
           </T>
         )}
+        {!day.done && day.topic_ids.length > 0 && (
+          <T s={14} c={isReady(day) ? tints.yesil.ink : colors.muted}>
+            {isReady(day) && day === current ? 'Notun ve testin hazır.' : isReady(day) ? 'Bu günün çalışması hazır, sırası gelince açılır.' : 'Çalışması sırası yaklaşınca kendiliğinden hazırlanır.'}
+          </T>
+        )}
         {day.topic_ids.map((t) => (
           <View key={t} style={styles.row}>
             <T style={{ flex: 1 }}>{title(t)}</T>
@@ -476,7 +499,7 @@ function PlanView({ course, plan, status, onChange, onLength, onDismissNotice, o
       <Card>
         <Choice label="Not uzunluğu" options={LENGTHS} value={plan.settings!.note_length} onChange={onLength} />
         <T s={13} c={colors.muted}>
-          Bundan sonra hazırlanacak günlük notlar için geçerli.
+          Hazır bekleyen ama okumadığın notlar da bu uzunlukta yenilenir.
         </T>
       </Card>
       <Reminder calendar={{ courseName: course.name, first: today, last: days[days.length - 1].date }} />

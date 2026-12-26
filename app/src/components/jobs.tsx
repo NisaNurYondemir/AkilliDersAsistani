@@ -25,7 +25,7 @@ export function Preparing({ text, onLeave }: { text: string; onLeave: () => void
 /** Ders sayfasındaki liste: hazırlananlar, hazır olanlar ve hata verenler. */
 export function JobPanel({ courseId }: { courseId: string }) {
   const { jobs } = useJobs();
-  const mine = jobs.filter((j) => j.course_id === courseId);
+  const mine = jobs.filter((j) => j.course_id === courseId && !j.auto);
   if (!mine.length) return null;
   return (
     <Card style={{ gap: 4, paddingVertical: 10 }}>

@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { Icon } from '../../../../components/icon';
@@ -23,7 +23,6 @@ export default function Gun() {
   const [course, setCourse] = useState<CourseDetail | null>(null);
   const [view, setView] = useState<DayView | null>(null);
   const [empty, setEmpty] = useState<'plan' | 'bitti' | null>(null);
-  const [length, setLength] = useState<Length | null>(null);
   const [step, setStep] = useState<Step | null>(null); // öğrenci elle geçtiyse
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +48,17 @@ export default function Gun() {
 
   const dayId = view?.day.id;
   const job = useJob(id, 'gun', load, (j) => !dayId || j.params.day_id === dayId);
+
+  // Günler önceden hazırlanır. Yine de hazır değilse (ör. plan yeni kuruldu) öğrenciden bir şey istemeden başlar.
+  const asked = useRef<string | null>(null);
+  const unprepared = !!view && !view.pack && !view.locked && !view.day.done && view.day.topic_ids.length > 0;
+  useEffect(() => {
+    if (!unprepared || !dayId || asked.current === dayId) return;
+    asked.current = dayId;
+    job.run({ day_id: dayId });
+    // İstek gün başına bir kez kendiliğinden gider.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unprepared, dayId]);
 
   if (!course || (!view && !empty)) {
     return (
@@ -113,7 +123,7 @@ export default function Gun() {
     >
       <ErrorNote text={error ?? job.error} />
       {job.busy ? (
-        <Preparing text="Notun ve testin hazırlanıyor. Bir dakikaya kadar sürebilir." onLeave={back} />
+        <Preparing text="Notun ve testin hazırlanıyor." onLeave={back} />
       ) : !pack ? (
         view.locked ? (
           <Card tint="mavi" style={{ gap: 12 }}>
@@ -134,18 +144,7 @@ export default function Gun() {
                 <T key={n}>• {n}</T>
               ))}
             </View>
-            {day.kind === 'calisma' && <Choice label="Not uzunluğu" options={LENGTHS} value={length ?? view.note_length} onChange={setLength} />}
-            <T s={14} c={colors.muted}>
-              {day.kind === 'test' ? 'Sorular kolaydan zora ilerler. Test bitince gün tamamlanır.' : 'Önce notunu okursun, “Okudum” deyince günün testi gelir. Test bitince gün tamamlanır.'}
-            </T>
-            <Button
-              title="Çalışmayı hazırla"
-              icon="spark"
-              onPress={async () => {
-                if (length && length !== view.note_length) await api.setNoteLength(id, length).catch(() => {});
-                job.run({ day_id: day.id });
-              }}
-            />
+            {job.error && <Button title="Tekrar dene" icon="refresh" onPress={() => job.run({ day_id: day.id })} />}
           </Card>
         )
       ) : (

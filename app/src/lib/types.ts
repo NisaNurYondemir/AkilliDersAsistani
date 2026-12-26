@@ -147,6 +147,8 @@ export type StudyPlan = {
   settings: PlanSettings | null;
   days: PlanDay[];
   current_day_id: string | null;
+  /** Notu ve testi önceden hazırlanmış günler. */
+  ready_day_ids: string[];
   notice: { days: string[]; topics: number } | null;
 };
 export type DayPack = {
@@ -217,6 +219,8 @@ export type Job = {
   status: 'suruyor' | 'hazir' | 'hata';
   result: { quiz_id?: string; summary_id?: string; question_id?: string; day_id?: string; added?: number } | null;
   error: string | null;
+  /** Öğrenci istemeden, önceden hazırlanan gün. */
+  auto: boolean;
   created_at: string;
 };
 export type JobList = { jobs: Job[]; usage: { limit: number; used: number } };

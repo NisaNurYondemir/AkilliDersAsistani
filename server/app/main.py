@@ -26,7 +26,7 @@ from .retrieval import search
 from .pg_store import PgStore, read_file
 from .security import create_token, hash_password, verify_password
 from .topics import extract_topics
-from . import bank, daily, push
+from . import ahead, bank, daily, push
 from .usage import charge_ai, charge_chat
 
 log = logging.getLogger(__name__)
@@ -56,7 +56,6 @@ async def lifespan(_: FastAPI):
                 "update documents set status = 'hata', note = null, error = 'Sunucu yeniden başladığı için işlem yarım kaldı.' "
                 "where status in ('yukleniyor', 'okunuyor', 'konular')"
             )
-            conn.execute("update jobs set status = 'hata', error = 'Sunucu yeniden başladığı için yarım kaldı. Tekrar dene.' where status = 'suruyor'")
             conn.execute("delete from jobs where created_at < now() - interval '7 days'")
             conn.execute(
                 "delete from users where email like %s and created_at < now() - %s * interval '1 day'", (f"%@{GUEST_DOMAIN}", GUEST_DAYS)
@@ -66,6 +65,7 @@ async def lifespan(_: FastAPI):
         print(f"Uyarı: veritabanına bağlanılamadı ({e}). Docker'daki veritabanı çalışıyor mu?")
     stop = threading.Event()
     push.start(stop)
+    ahead.start(stop)
     yield
     stop.set()
 
@@ -459,7 +459,9 @@ def list_quizzes(course_id: str, user: User = Depends(get_current_user), conn: p
         "select z.id, z.mode, z.purpose, z.created_at, z.finished_at, count(q.id) as total, "
         "count(q.id) filter (where not q.flagged and q.chosen_index = q.correct_index) as correct "
         "from quizzes z left join questions q on q.quiz_id = z.id "
-        "where z.course_id = %s and z.user_id = %s group by z.id order by z.created_at desc limit 50",
+        "where z.course_id = %s and z.user_id = %s and (z.purpose = 'serbest' or z.finished_at is not null "
+        # Önceden hazırlanmış ama başlanmamış gün testleri geçmişte görünmez.
+        "or exists (select 1 from questions a where a.quiz_id = z.id and a.answered_at is not null)) group by z.id order by z.created_at desc limit 50",
         (course_id, user.id),
     ).fetchall()
 
@@ -538,6 +540,7 @@ def finish_quiz(quiz_id: str, user: User = Depends(get_current_user), conn: psyc
             daily.finish_review(conn, str(quiz["id"]))
         elif quiz["purpose"] == "gun":
             routes2.complete_day(conn, str(quiz["course_id"]), str(quiz["day_id"]))
+            ahead.kick(str(quiz["course_id"]))
     return _quiz_view(conn, _own_quiz(conn, quiz_id, user.id))
 
 

@@ -46,7 +46,7 @@ export default function Ozetler() {
       {!docs ? (
         !error && <Loading />
       ) : job.busy ? (
-        <Preparing text="Kaynakların okunuyor, konu konu özetleniyor. Bir dakikaya kadar sürebilir." onLeave={back} />
+        <Preparing text="Kaynakların okunuyor, konu konu özetleniyor. Birkaç dakika sürebilir." onLeave={back} />
       ) : (
         <Card style={{ gap: 14 }}>
           <T s={17} w="b">

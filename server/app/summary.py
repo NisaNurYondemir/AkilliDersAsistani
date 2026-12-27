@@ -1,5 +1,7 @@
 """Kaynak özeti ve ders kavram haritası üretimi."""
 
+import re
+
 import psycopg
 from pydantic import BaseModel, Field
 
@@ -23,7 +25,8 @@ SUMMARY_SYSTEM = (
 MAP_SYSTEM = (
     "Sen bir dersin yapısını öğrenciye tek bakışta gösteren kavram haritası hazırlayan bir eğitim asistanısın. "
     "Konuları anlamca yakın birkaç ana başlıkta toplarsın, her konunun en önemli kavramlarını ve konular arasındaki "
-    "gerçekten önemli ilişkileri yazarsın. Yalnızca verilen materyale dayan. Türkçe ve kısa yaz."
+    "gerçekten önemli ilişkileri yazarsın. Yalnızca verilen materyale dayan. Türkçe ve kısa yaz; ç, ğ, ı, İ, ö, ş, ü harflerini "
+    "doğru kullan ('Ogrenme' değil 'Öğrenme')."
 )
 
 LENGTHS = {
@@ -162,7 +165,47 @@ def build_concept_map(conn: psycopg.Connection, course_id: str, user_id: str, to
         system=MAP_SYSTEM,
         effort="low",
     )
-    return clean_map(result, topics)
+    source = conn.execute(
+        "select string_agg(content, ' ') as text from chunks where topic_id = any(%s::uuid[])", ([t["id"] for t in topics],)
+    ).fetchone()["text"]
+    return fix_turkish(clean_map(result, topics), f"{source or ''} {' '.join(t['title'] for t in topics)}")
+
+
+_FOLD = str.maketrans("çğıöşüâîû", "cgiosuaiu")
+
+
+def _lower(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower()
+
+
+def fix_turkish(content: dict, source: str) -> dict:
+    """Model bazen "Ogrenme" gibi Türkçe harfsiz yazar; kelimenin doğru yazımı ders kaynağından bulunur."""
+    words: dict[str, str] = {}
+    for w in re.findall(r"[^\W\d_]{3,}", source):
+        w = _lower(w)
+        key = w.translate(_FOLD)
+        # Kaynakta harfsiz hâli de geçen kelime ("on" / "ön" gibi) belirsizdir, ona dokunulmaz.
+        words[key] = w if words.get(key, w) == w else key
+
+    def fix_word(m: re.Match) -> str:
+        w = m[0]
+        good = words.get(w.lower())
+        if not w.isascii() or good is None or good == w.lower():
+            return w
+        if w.isupper():
+            return good.replace("i", "İ").replace("ı", "I").upper()
+        return ("İ" if good[0] == "i" else good[0].upper()) + good[1:] if w[0].isupper() else good
+
+    def fix(text: str) -> str:
+        return re.sub(r"[^\W\d_]{3,}", fix_word, text)
+
+    for g in content["groups"]:
+        g["title"] = fix(g["title"])
+        for t in g["topics"]:
+            t["concepts"] = list(dict.fromkeys(fix(c) for c in t["concepts"]))
+    for link in content["links"]:
+        link["label"] = fix(link["label"])
+    return content
 
 
 def clean_map(result: ConceptMap, topics: list[dict]) -> dict:

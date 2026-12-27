@@ -79,7 +79,7 @@ export default function TestBaslat() {
       }
     >
       {job.busy ? (
-        <Preparing text={`${count} soru hazırlanıyor. Bir dakikaya kadar sürebilir.`} onLeave={back} />
+        <Preparing text={`${count} soru hazırlanıyor. Birkaç dakika sürebilir.`} onLeave={back} />
       ) : !course ? (
         !error && <Loading />
       ) : (

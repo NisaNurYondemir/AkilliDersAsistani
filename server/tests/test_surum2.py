@@ -5,7 +5,7 @@ import pytest
 from app import flashcards, open_questions, plan, quiz, summary
 from app.db import connect
 from app.flashcards import NewCard
-from app.open_questions import GenOpen, Grade
+from app.open_questions import GenOpen, Grade, PointCheck
 from app.summary import Concept, ConceptMap, DocSummary, KeyPoint, MapGroup, MapLink, MapTopic, Section
 
 from .conftest import make_quiz, run_job
@@ -220,14 +220,16 @@ def test_open_question_flow_counts_for_topic(client, monkeypatch, db_url):
         prompts.append(prompt)
         if schema is GenOpen:
             return GenOpen(excerpt=1, question="A* nasıl çalışır?", reference="f = g + h en küçük düğüm seçilir.", key_points=["f = g + h", "en küçük f"])
-        return Grade(score=140, feedback="İyi.", covered=["f = g + h"], missing=["en küçük f"])
+        if "bilmiyorum" in prompt:
+            return Grade(points=[PointCheck(point=1, quote="bilmiyorum", status="tam"), PointCheck(point=2, status="yok")], feedback="Eksik.")
+        return Grade(points=[PointCheck(point=1, quote="g ile h toplanır", status="tam"), PointCheck(point=2, quote="f en küçük olan", status="kismi")], feedback="İyi.")
 
     monkeypatch.setattr(open_questions, "parse", fake)
     q = client.get(f"/open-questions/{run_job(client, h, course['id'], 'acik')['result']['question_id']}", headers=h).json()
     assert q["question"] == "A* nasıl çalışır?" and "reference" not in q and q["score"] is None
 
     r = client.post(f"/open-questions/{q['id']}/answer", json={"answer": "g ile h toplanır, f en küçük olan seçilir."}, headers=h).json()
-    assert r["score"] == 100 and r["missing"] == ["en küçük f"] and r["reference"] and r["source"]["file_name"] == "Hafta3.pdf"
+    assert r["score"] == 75 and r["covered"] == ["f = g + h"] and r["missing"] == ["Kısmen yazdın: en küçük f"] and r["reference"] and r["source"]["file_name"] == "Hafta3.pdf"
     assert "<ogrenci_cevabi>" in prompts[-1]
     assert client.post(f"/open-questions/{q['id']}/answer", json={"answer": "tekrar"}, headers=h).status_code == 409
 

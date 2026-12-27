@@ -143,7 +143,7 @@ def test_silent_model_is_skipped(monkeypatch):
     monkeypatch.setattr(llm, "gemini_client", lambda: type("C", (), {"models": Models()})())
     monkeypatch.setattr(llm, "_blocked", {})
     assert llm.parse("a", Out, system="b").x == 1 and len(tried) == 2
-    assert tried[0] in llm._blocked
+    assert llm._blocked[tried[0]] > llm.time.monotonic() + llm.MINUTE_WAIT  # sonraki istekler onu uzun süre atlar
 
 
 def test_gemini_client_has_a_time_limit(monkeypatch):

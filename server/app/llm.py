@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 MINUTE_WAIT = 60       # dakika kotası dolan model bu kadar saniye atlanır
+SLOW_WAIT = 10 * 60    # süresi içinde yanıt vermeyen model; sonraki istekler aynı beklemeyi yaşamasın
 DAY_WAIT = 60 * 60     # gün kotası dolan ya da bulunamayan model bir saat atlanır
 REQUEST_TIMEOUT = 120  # bu sürede yanıt vermeyen model bırakılır (kütüphanenin kendi süre sınırı yoktur)
 TOTAL_TIMEOUT = 240    # bütün modeller için toplam süre
@@ -93,7 +94,7 @@ def parse(prompt: str, schema: type[T], *, system: str, effort: str = "medium", 
             continue
         except (errors.ServerError, httpx.TransportError) as e:
             log.warning("%s yanıt vermedi (%s), sıradaki model denenecek", model, type(e).__name__)
-            _block(model, MINUTE_WAIT if isinstance(e, httpx.TimeoutException) else 20)
+            _block(model, SLOW_WAIT if isinstance(e, httpx.TimeoutException) else 20)
             problem = "Gemini şu an yanıt vermiyor. Biraz sonra tekrar deneyin."
             continue
         if isinstance(response.parsed, schema):

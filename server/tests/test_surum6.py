@@ -68,3 +68,18 @@ def test_concept_map_letters_are_restored_from_source():
 def test_ambiguous_and_unknown_words_are_untouched():
     out = summary.fix_turkish({"groups": [{"title": "Kar Overfitting İLKE", "topics": []}], "links": []}, "kâr ve kar; ilke")
     assert out["groups"][0]["title"] == "Kar Overfitting İLKE"
+
+
+def test_half_written_and_inflected_words_are_restored():
+    """Sürüm 6'nın yayındaki ilk denemesinde düzelmeden kalan kelimeler."""
+    source = "Denetimli ve Denetimsiz Öğrenme; arama algoritma ve algoritması"
+    title = "Arama Algoritmalari, Makine Ögrenmesine Giriş, Denetimli ögrenme, uygulanir"
+    out = summary.fix_turkish({"groups": [{"title": title, "topics": []}], "links": []}, source)
+    assert out["groups"][0]["title"] == "Arama Algoritmaları, Makine Öğrenmesine Giriş, Denetimli öğrenme, uygulanır"
+
+
+def test_correct_and_foreign_words_are_not_broken():
+    source = "öğrenme train optimal model algoritması veri çözüm kural karar ağacı"
+    title = "Training Optimali Modeli Öğrenmeyi çözümü Kararlar Algoritması"
+    out = summary.fix_turkish({"groups": [{"title": title, "topics": []}], "links": []}, source)
+    assert out["groups"][0]["title"] == title

@@ -178,19 +178,52 @@ def _lower(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").lower()
 
 
+# Kaynakta kelimenin kendisi değil de kökü geçiyorsa yalnız bu bilinen ekler tamamlanır ("training" gibi kelimelere dokunulmaz).
+_SUFFIX = re.compile(r"(?:l[ae]r)?(?:[iu]|[sny]i|n?in|[sl]?[iu]n[iae]|[ndt][ae]|n?[iu]r|[iu]l[iu]r|l[iu]k|s[iu]z)?")
+
+
+# Bağlantı yazılarında sık geçen, ders kaynağında bulunmayabilecek kelimeler.
+_COMMON = "uygulanır kullanılır sağlar içerir değerlendirilir karşılaştırılır iyileştirir geliştirir dayanır çözer önler ölçer özel türü örneği aracı"
+
+
+def _suffix(stem: str, suffix: str) -> str:
+    """Harfsiz yazılmış eki ünlü uyumuna göre düzeltir: algoritma + lari -> ları, sezgisel + lik -> lik."""
+    last = next((c for c in reversed(stem) if c in "aeıioöuü"), "e")
+    out = ""
+    for c in suffix:
+        if c in "iu":
+            c = {"a": "ı", "ı": "ı", "o": "u", "u": "u", "e": "i", "i": "i", "ö": "ü", "ü": "ü"}[last]
+        if c in "aeıioöuü":
+            last = c
+        out += c
+    return out
+
+
 def fix_turkish(content: dict, source: str) -> dict:
     """Model bazen "Ogrenme" gibi Türkçe harfsiz yazar; kelimenin doğru yazımı ders kaynağından bulunur."""
     words: dict[str, str] = {}
-    for w in re.findall(r"[^\W\d_]{3,}", source):
+    for w in re.findall(r"[^\W\d_]{3,}", f"{source} {_COMMON}"):
         w = _lower(w)
         key = w.translate(_FOLD)
         # Kaynakta harfsiz hâli de geçen kelime ("on" / "ön" gibi) belirsizdir, ona dokunulmaz.
         words[key] = w if words.get(key, w) == w else key
 
+    def find(key: str) -> str | None:
+        if key in words:
+            return words[key]
+        for n in range(len(key) - 1, 4, -1):  # kelime kaynakta başka bir ekle geçiyor olabilir
+            stem = words.get(key[:n])
+            # "optimali", "kontrolü" gibi uyuma girmeyen alıntı kelimeler bozulmasın
+            if stem and _SUFFIX.fullmatch(key[n:]) and not re.search(r"[aou]l$", stem):
+                return stem + _suffix(stem, key[n:])
+        return None
+
     def fix_word(m: re.Match) -> str:
         w = m[0]
-        good = words.get(w.lower())
-        if not w.isascii() or good is None or good == w.lower():
+        low = w.lower() if w.isascii() else _lower(w)
+        good = find(low.translate(_FOLD))
+        # Modelin doğru yazdığı Türkçe harf geri alınmaz: yalnız harfsiz kalan yerler tamamlanır.
+        if good is None or good == low or any(a != b and not a.isascii() for a, b in zip(low, good)):
             return w
         if w.isupper():
             return good.replace("i", "İ").replace("ı", "I").upper()
